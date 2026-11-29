@@ -603,6 +603,12 @@ struct SwapchainOptions {
     PresentationMode  presentation { PresentationMode::Fifo };
     Option<VkSurfaceTransformFlagBitsKHR> pre_transform;
     VkCompositeAlphaFlagBitsKHR preferred_composite_alpha { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR };
+    bool              enable_present_timing { false };
+};
+
+struct SwapchainPresentTiming {
+    VkPresentStageFlagsEXT stages {};
+    bool absolute_time {};
 };
 
 class Swapchain {
@@ -617,6 +623,7 @@ public:
     VkExtent2D               extent() const;
     VkPresentModeKHR         presentMode() const;
     VkCompositeAlphaFlagBitsKHR composite_alpha() const;
+    auto                     present_timing() const -> SwapchainPresentTiming { return m_present_timing; }
     slice<ImageParameters>   images() const;
     void                     reset();
 
@@ -626,6 +633,7 @@ private:
     VkExtent2D           m_extent {};
     VkPresentModeKHR     m_present_mode {};
     VkCompositeAlphaFlagBitsKHR m_composite_alpha { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR };
+    SwapchainPresentTiming m_present_timing;
     Vec<ImageParameters> m_images;
     Vec<vvk::ImageView>  m_imageviews;
 };
@@ -758,6 +766,9 @@ struct DeviceCapabilities {
     bool           shader_denorm_flush_to_zero_float32 { false };
     bool           shader_signed_zero_inf_nan_preserve_float32 { false };
     float          max_sampler_anisotropy { 1 };
+    bool           present_timing { false };
+    bool           present_at_absolute_time { false };
+    bool           google_display_timing { false };
 
     bool shadow_multi_viewport() const noexcept {
         return multi_viewport && shader_output_viewport_index;

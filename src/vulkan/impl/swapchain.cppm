@@ -60,6 +60,27 @@ VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D e
     return extent;
 }
 
+auto queryPresentTiming(const Device& device, VkSurfaceKHR surface) -> SwapchainPresentTiming {
+    const auto& capabilities = device.capabilities();
+    if (! capabilities.present_timing) return {};
+    const auto& dispatch = device.instance_dispatch();
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(
+        dispatch.resolver(dispatch.instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
+    if (! query) return {};
+
+    VkPresentTimingSurfaceCapabilitiesEXT timing { VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT };
+    VkSurfaceCapabilitiesPresentId2KHR id { VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR, &timing };
+    VkSurfaceCapabilities2KHR caps { VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, &id };
+    VkPhysicalDeviceSurfaceInfo2KHR info { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, nullptr, surface };
+    if (query(*device.gpu(), &info, &caps) != VK_SUCCESS || ! id.presentId2Supported || ! timing.presentTimingSupported)
+        return {};
+
+    const auto stages = timing.presentStageQueries;
+    const auto output = stages & VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT;
+    return { output ? output : stages & VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT,
+             capabilities.present_at_absolute_time && timing.presentAtAbsoluteTimeSupported };
+}
+
 Result<vvk::ImageView, VkResult> CreateSwapImageView(const vvk::Device& device, VkFormat format,
                                            VkImage image) {
     VkImageViewCreateInfo ci {
@@ -92,6 +113,7 @@ void Swapchain::reset() {
     m_format = {};
     m_present_mode = {};
     m_composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    m_present_timing = {};
 }
 const vvk::SwapchainKHR& Swapchain::handle() const { return m_handle; }
 VkFormat                 Swapchain::format() const { return m_format.format; }
@@ -161,12 +183,15 @@ auto Swapchain::CreateResult(Device& device, VkSurfaceKHR surface, VkExtent2D ex
             return VK_ERROR_INITIALIZATION_FAILED;
     }
     swap.m_composite_alpha = compositeAlpha;
+    if (options.enable_present_timing) swap.m_present_timing = queryPresentTiming(device, surface);
     rstd::uint32_t families[] { device.graphics_queue().family_index, device.present_queue().family_index };
     bool separate = families[0] != families[1];
 
     VkSwapchainCreateInfoKHR sci {
         .sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .pNext            = nullptr,
+        .flags            = swap.m_present_timing.stages ?
+            VkSwapchainCreateFlagsKHR(VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR) : 0u,
         .surface          = surface,
         .minImageCount    = image_count,
         .imageFormat      = swap.m_format.format,

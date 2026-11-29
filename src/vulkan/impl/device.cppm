@@ -173,6 +173,26 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     auto enumerated = EnumateDeviceExts(inst.gpu(), device.m_extensions);
     if (enumerated.is_err()) return enumerated;
     auto requested = Vec<Extension>::from(exts);
+    const bool rq_surface = ! inst.offscreen();
+    bool surface_maintenance = false, surface_capabilities2 = false;
+    bool properties2 = device.m_gpu.EffectiveApiVersion() >= VK_API_VERSION_1_1;
+    for (const auto& name : inst.enabled_extensions()) {
+        auto value = name.as_ref().to_str().unwrap();
+        surface_maintenance |= value == "VK_EXT_surface_maintenance1"_str;
+        surface_capabilities2 |= value == "VK_KHR_get_surface_capabilities2"_str;
+        properties2 |= value == "VK_KHR_get_physical_device_properties2"_str;
+    }
+    if (rq_surface && swapchain_options.enable_present_timing) {
+        requested.push({ false, "VK_GOOGLE_display_timing"_str });
+        if (surface_capabilities2 && properties2 &&
+            device.m_extensions.contains("VK_EXT_present_timing"_str) &&
+            device.m_extensions.contains("VK_KHR_present_id2"_str) &&
+            device.m_extensions.contains("VK_KHR_calibrated_timestamps"_str)) {
+            requested.push({ false, "VK_EXT_present_timing"_str });
+            requested.push({ false, "VK_KHR_present_id2"_str });
+            requested.push({ false, "VK_KHR_calibrated_timestamps"_str });
+        }
+    }
     if (device.m_gpu.EffectiveApiVersion() < VK_API_VERSION_1_2)
         requested.push({ true, "VK_KHR_timeline_semaphore"_str });
     if (device.m_extensions.contains("VK_KHR_portability_subset"_str))
@@ -187,7 +207,6 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         tested_exts.insert(String::make(name.as_ref().to_str().unwrap()));
     }
     device.m_instance_dispatch = &inst.inst().Dispatch();
-    bool rq_surface            = ! inst.offscreen();
 
     // The WE particle vertex ABI can use a geometry-shader or expanded-quad path
     // on Apple/Metal, where Vulkan geometry shaders are not available.
@@ -213,14 +232,6 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     for (const auto& ext : exts)
         if (ext.name == "VK_EXT_swapchain_maintenance1"_str && ext.required)
             maintenance_required = true;
-    bool surface_maintenance = false;
-    bool properties2 = inst.api_version() >= VK_API_VERSION_1_1 &&
-                       device.m_gpu.GetProperties().apiVersion >= VK_API_VERSION_1_1;
-    for (const auto& name : inst.enabled_extensions()) {
-        auto value = name.as_ref().to_str().unwrap();
-        if (value == "VK_EXT_surface_maintenance1"_str) surface_maintenance = true;
-        if (value == "VK_KHR_get_physical_device_properties2"_str) properties2 = true;
-    }
     const bool maintenance_dependencies = surface_maintenance && properties2 &&
         tested_exts.contains("VK_KHR_swapchain"_str);
     const bool query_maintenance = maintenance_requested && maintenance_dependencies;
@@ -229,7 +240,21 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     };
     if (query_maintenance) supported_ycbcr.pNext = &supported_maintenance;
     supported_maintenance.pNext    = &supported_sync2;
-    supported_timeline.pNext       = &supported_ycbcr;
+    const bool query_present_id = surface_capabilities2 && properties2 &&
+        tested_exts.contains("VK_KHR_swapchain"_str) && tested_exts.contains("VK_KHR_present_id2"_str);
+    const bool query_present_timing = query_present_id && tested_exts.contains("VK_EXT_present_timing"_str) &&
+        tested_exts.contains("VK_KHR_calibrated_timestamps"_str);
+    VkPhysicalDevicePresentId2FeaturesKHR supported_present_id {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
+        .pNext = &supported_ycbcr,
+    };
+    VkPhysicalDevicePresentTimingFeaturesEXT supported_present_timing {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
+        .pNext = &supported_present_id,
+    };
+    supported_timeline.pNext = &supported_ycbcr;
+    if (query_present_id) supported_timeline.pNext = &supported_present_id;
+    if (query_present_timing) supported_timeline.pNext = &supported_present_timing;
     const bool has_draw_parameters = inst.api_version() >= VK_API_VERSION_1_1 &&
                                      device.m_gpu.GetProperties().apiVersion >= VK_API_VERSION_1_1;
     const bool has_demote = tested_exts.contains("VK_EXT_shader_demote_to_helper_invocation"_str);
@@ -261,6 +286,23 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         });
         tested_exts.remove("VK_EXT_swapchain_maintenance1"_str);
     }
+    const bool present_id = query_present_id && supported_present_id.presentId2;
+    const bool present_timing = present_id && query_present_timing && supported_present_timing.presentTiming;
+    const bool present_at_absolute_time = present_timing && supported_present_timing.presentAtAbsoluteTime;
+    auto select_present_extension = [&](ref<str> extension, bool enabled) -> Result<empty, BackendError> {
+        if (enabled || ! tested_exts.contains(extension)) return Ok(empty {});
+        for (const auto& ext : exts)
+            if (ext.required && ext.name == extension)
+                return Err(BackendError { "select device extensions"_Str,
+                                          BackendCause::Unsupported(String::make(extension)) });
+        tested_exts.remove(extension);
+        device.m_enabled_device_extensions.retain([&](const auto& name) {
+            return name.as_ref().to_str().unwrap() != extension;
+        });
+        return Ok(empty {});
+    };
+    rstd_try(select_present_extension("VK_EXT_present_timing"_str, present_timing));
+    rstd_try(select_present_extension("VK_KHR_present_id2"_str, present_id));
     auto tested_exts_c = Vec<const char*>::with_capacity(device.m_enabled_device_extensions.len());
     for (const auto& name : device.m_enabled_device_extensions)
         tested_exts_c.push(name.as_ptr());
@@ -328,6 +370,19 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         enabled_ycbcr.pNext = &enabled_maintenance;
     }
     enabled_timeline.pNext = &enabled_ycbcr;
+    VkPhysicalDevicePresentId2FeaturesKHR enabled_present_id {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
+        .pNext = &enabled_ycbcr,
+        .presentId2 = VK_TRUE,
+    };
+    VkPhysicalDevicePresentTimingFeaturesEXT enabled_present_timing {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
+        .pNext = &enabled_present_id,
+        .presentTiming = VK_TRUE,
+        .presentAtAbsoluteTime = present_at_absolute_time ? VK_TRUE : VK_FALSE,
+    };
+    if (present_id) enabled_timeline.pNext = &enabled_present_id;
+    if (present_timing) enabled_timeline.pNext = &enabled_present_timing;
     const bool enable_draw_parameters =
         has_draw_parameters && supported_draw_parameters.shaderDrawParameters;
     const bool enable_demote = has_demote && supported_demote.shaderDemoteToHelperInvocation;
@@ -439,6 +494,9 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
             float_properties.shaderSignedZeroInfNanPreserveFloat32 != VK_FALSE,
         .max_sampler_anisotropy =
             enabled.samplerAnisotropy ? device.m_limits.maxSamplerAnisotropy : 1,
+        .present_timing = present_timing,
+        .present_at_absolute_time = present_at_absolute_time,
+        .google_display_timing = tested_exts.contains("VK_GOOGLE_display_timing"_str),
     };
 
     if (rq_surface) {

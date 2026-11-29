@@ -125,8 +125,15 @@ public:
         InstanceLayer layer { true, VALIDATION_LAYER_NAME };
         auto layers   = options.validation ? slice<InstanceLayer>::from_raw_parts(&layer, usize(1))
                                            : slice<InstanceLayer> {};
+        Vec<Extension> timing_extensions;
+        auto           instance_extensions = options.instance_extensions;
+        if (surface && options.swapchain.enable_present_timing) {
+            timing_extensions.extend_from_slice(instance_extensions);
+            timing_extensions.push({ false, "VK_KHR_get_surface_capabilities2"_str });
+            instance_extensions = timing_extensions.as_slice();
+        }
         auto instance = Instance::TryCreate(
-            state->instance, options.instance_extensions, layers, options.api_version);
+            state->instance, instance_extensions, layers, options.api_version);
         if (instance.is_err())
             return Err(
                 DeviceSessionError::from(DeviceSessionStage::Instance, instance.unwrap_err()));
