@@ -26,17 +26,13 @@ using namespace vrento::vulkan;
 
 constexpr rstd::array<InstanceLayer, 0> base_inst_layers {};
 
-// VK_EXT_debug_utils is required everywhere. MoltenVK additionally needs
-// portability enumeration; keep that extension Apple-only so Linux keeps its
-// original instance extension set and create flags.
+constexpr Extension debug_utils { false, "VK_EXT_debug_utils"_str };
 #if __is_target_os(macos)
-const rstd::array<Extension, 2> base_inst_exts {
-    Extension { true, CStr::from_ptr(VK_EXT_DEBUG_UTILS_EXTENSION_NAME).to_str().unwrap() },
-    Extension { false, "VK_KHR_portability_enumeration"_str }
+constexpr rstd::array<Extension, 2> base_inst_exts {
+    debug_utils, Extension { false, "VK_KHR_portability_enumeration"_str }
 };
 #else
-const rstd::array<Extension, 1> base_inst_exts { Extension {
-    true, CStr::from_ptr(VK_EXT_DEBUG_UTILS_EXTENSION_NAME).to_str().unwrap() } };
+constexpr rstd::array<Extension, 1> base_inst_exts { debug_utils };
 #endif
 
 namespace
@@ -47,22 +43,20 @@ VkBool32 DebugUtilsMessengerCallback(VkDebugUtilsMessageSeverityFlagBitsEXT mess
                                      const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
                                      void* /*pUserData*/) {
     if (messageSeverity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-        rstd_error("validation layer: {}", pCallbackData->pMessage);
+        rstd_error("Vulkan: {}", pCallbackData->pMessage);
     } else if (messageSeverity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-        rstd_warn("validation layer: {}", pCallbackData->pMessage);
+        rstd_warn("Vulkan: {}", pCallbackData->pMessage);
     }
     return VK_FALSE;
 }
 
-auto SetupDebugCallback(vvk::Instance& instance) -> Result<vvk::DebugUtilsMessenger, BackendError> {
+auto SetupDebugCallback(const vvk::Instance& instance) -> vvk::DebugUtilsMessenger {
     VkDebugUtilsMessengerCreateInfoEXT info {
         .sType           = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
         .pNext           = nullptr,
         .flags           = 0,
         .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT,
+                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT,
         .messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
                            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
@@ -72,9 +66,11 @@ auto SetupDebugCallback(vvk::Instance& instance) -> Result<vvk::DebugUtilsMessen
     VkDebugUtilsMessengerEXT handle {};
     auto                     result =
         instance.Dispatch().vkCreateDebugUtilsMessengerEXT(*instance, &info, nullptr, &handle);
-    if (result != VK_SUCCESS)
-        return Err(BackendError { "create debug messenger"_Str, BackendCause::Native(result) });
-    return Ok(vvk::DebugUtilsMessenger(handle, *instance, instance.Dispatch()));
+    if (result != VK_SUCCESS) {
+        rstd_warn("failed to create Vulkan debug messenger: {}", result);
+        return {};
+    }
+    return vvk::DebugUtilsMessenger(handle, *instance, instance.Dispatch());
 }
 
 auto CreateInstance(vvk::Instance* inst, slice<CString> exts, slice<CString> layers,
@@ -280,8 +276,7 @@ auto Instance::TryCreate(Instance& inst, slice<Extension> instExts, slice<Instan
     inst.m_api_version        = api_version;
     inst.m_enabled_extensions = rstd::move(exts).unwrap();
 
-    auto debug = SetupDebugCallback(inst.m_vinst);
-    if (debug.is_err()) return Err(debug.unwrap_err());
-    inst.m_debug_utils = debug.unwrap();
+    if (inst.m_vinst.Dispatch().capabilities.debug_utils)
+        inst.m_debug_utils = SetupDebugCallback(inst.m_vinst);
     return Ok(empty {});
 }
