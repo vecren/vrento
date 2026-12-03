@@ -38,6 +38,7 @@ sources = [
 ligraph = { version = "0.1.0", pub = true }
 rstd-std = { version = "0.1.0", pub = true }
 rstd-log = { version = "0.1.0", pub = true }
+rstd-bench = { version = "0.1.12" }
 vvk = { version = "0.1.0", pub = true }
 lito-spirv = { version = "0.1.0" }
 

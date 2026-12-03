@@ -714,6 +714,157 @@ struct OutputGate {
     vvk::Semaphore    semaphore;
     explicit OutputGate(vk::DeviceSession device): session(rstd::move(device)) {}
 };
+
+auto prepare_color_scope(vk::GraphicsScopeCache& cache, const vk::DeviceSession& session,
+                         const vrento::texture::TextureViewRef& view, vk::GraphAttachment attachment,
+                         bool inset = false)
+    -> Result<Arc<dyn<vk::PreparedGraphicsScope>>, vk::GraphExecutionError> {
+    vk::PassExecutionInfo pass { .id = { 1 } };
+    pass.graphics = Some(vk::GraphicsDescription { .color = Some(attachment),
+                                                   .x = inset ? 1u : 0u,
+                                                   .y = inset ? 1u : 0u,
+                                                   .width = 2,
+                                                   .height = 2,
+                                                   .full_target = !inset });
+    pass.uses.push({ attachment.resource, attachment.version, vk::GraphAccess::Write,
+                     vk::PassUsage::ColorAttachment, vk::PassStages::Color });
+    auto layout = vk::GraphBindingLayout::for_pass(84, pass);
+    vk::GraphBindings bindings(layout);
+    bindings.bind(pass.graphics->color->binding,
+                  Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(view))).unwrap();
+    auto prepared = cache.Prepare(*pass.graphics, { session, bindings, {} });
+    if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
+    return Ok(rstd::move(prepared).unwrap().take_ready());
+}
+
+TEST(VulkanRenderer, GraphicsScopePoolRotationKeepsPixelsAndFrameInputs) {
+    namespace tex = vrento::texture;
+    auto created = vk::DeviceSession::create({ .validation = true });
+    if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
+    auto session = created.unwrap();
+    auto queue = vk::TextureContext::create(session).unwrap();
+    auto factory = dyn<tex::TextureDevice>::from_ref(queue);
+    tex::TextureDesc desc;
+    desc.extent = { 4, 4 };
+    desc.usage  = tex::Usage::ColorAttachment | tex::Usage::TransferSource;
+    auto pool = tex::TexturePool::create(factory.as_mut_ref(), desc, 3).unwrap();
+    auto gate = Arc<OutputGate>::make(session);
+    VkSemaphoreTypeCreateInfo type { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo semaphore { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type };
+    const auto& device = session.device().handle();
+    ASSERT_EQ(device.CreateSemaphore(semaphore, gate->semaphore), VK_SUCCESS);
+    auto signal = vrento_test::timeline_signal(session);
+    ASSERT_TRUE(signal);
+
+    vk::GraphicsScopeCache cache;
+    VkFramebuffer framebuffers[3] {};
+    VkRenderPass clear_pass {};
+    for (unsigned round {}; round < 3; ++round) {
+        tex::TextureViewRef published[3];
+        tex::SubmissionToken submitted[3];
+        cache.collect();
+        for (unsigned slot {}; slot < 3; ++slot) {
+            auto write = pool.acquire().unwrap();
+            auto view  = write.view();
+            vk::GraphAttachment attachment { { slot + 1, 84 } };
+            attachment.clear = round ? array<float, 4> { 0.f, 1.f, 0.f, 1.f }
+                                     : array<float, 4> { 1.f, 0.f, 0.f, 1.f };
+            if (round == 2) attachment.load = vk::AttachmentLoad::Load;
+            auto scope = prepare_color_scope(cache, session, view, attachment, round == 1).unwrap();
+            auto info = scope->Info();
+            if (! round) {
+                framebuffers[slot] = info.framebuffer;
+                clear_pass = info.render_pass;
+                if (slot) EXPECT_NE(framebuffers[slot - 1], info.framebuffer);
+            } else {
+                EXPECT_EQ(info.framebuffer, framebuffers[slot]);
+            }
+            EXPECT_EQ(info.render_pass == clear_pass, round != 2);
+            EXPECT_EQ(info.area.offset.x, round == 1 ? 1 : 0);
+            EXPECT_EQ(info.area.extent.width, round == 1 ? 2u : 4u);
+            EXPECT_EQ(info.clear[usize()].color.float32[1], round ? 1.f : 0.f);
+
+            auto work = queue.Begin().unwrap();
+            work.commands()->UseTexture({ view, tex::Access::ColorAttachment,
+                                          tex::Stages::Color, round == 0 }).unwrap();
+            if (! round && ! slot)
+                queue.AttachWait(work, { .device = *device, .semaphore = *gate->semaphore,
+                                         .kind = vk::NativeSemaphoreKind::Timeline, .value = 1,
+                                         .owner = Arc<dyn<rstd::any::Any>>::make(gate.clone()) })
+                    .unwrap();
+            VkRenderPassBeginInfo begin { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+            begin.renderPass = info.render_pass;
+            begin.framebuffer = info.framebuffer;
+            begin.renderArea = info.area;
+            begin.clearValueCount = info.clear_count;
+            begin.pClearValues = info.clear.data();
+            auto command = vk::native_recording(work, session).unwrap();
+            device.Dispatch().vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
+            device.Dispatch().vkCmdEndRenderPass(command);
+            work.retain(rstd::move(scope));
+            submitted[slot] = queue.Submit(rstd::move(work)).unwrap();
+            published[slot] = pool.publish(rstd::move(write), submitted[slot]).unwrap();
+            EXPECT_TRUE(prepare_color_scope(cache, session, view, attachment).is_err());
+        }
+        if (! round) {
+            EXPECT_EQ(pool.stats().pending, 3u);
+            EXPECT_FALSE(submitted[0].poll().unwrap());
+            EXPECT_FALSE(submitted[1].poll().unwrap());
+            VkSemaphoreSignalInfo release { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+            release.semaphore = *gate->semaphore;
+            release.value = 1;
+            ASSERT_EQ(signal(*device, &release), VK_SUCCESS);
+        }
+        for (unsigned slot {}; slot < 3; ++slot) {
+            queue.wait(submitted[slot]).unwrap();
+            auto pixels = vrento_test::texture_vulkan::read(queue, published[slot], 0, 0);
+            for (unsigned y {}; y < 4; ++y)
+                for (unsigned x {}; x < 4; ++x) {
+                    bool green = round && x >= 1 && x < 3 && y >= 1 && y < 3;
+                    auto p = usize((4 * y + x) * 4);
+                    EXPECT_EQ(pixels[p], u8(green ? 0 : 255));
+                    EXPECT_EQ(pixels[p + usize(1)], u8(green ? 255 : 0));
+                }
+        }
+    }
+    EXPECT_EQ(pool.stats().available, 3u);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
+TEST(VulkanRenderer, GraphicsScopeCacheBoundsResidencyWithoutPinningViews) {
+    namespace tex = vrento::texture;
+    auto created = vk::DeviceSession::create({ .validation = true });
+    if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
+    auto session = created.unwrap();
+    auto queue = vk::TextureContext::create(session).unwrap();
+    vk::GraphicsScopeCache cache;
+    tex::TextureDesc desc;
+    desc.extent = { 4, 4 };
+    desc.usage  = tex::Usage::ColorAttachment;
+    vk::GraphAttachment attachment { { 1, 84 } };
+    auto view = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+    auto original = prepare_color_scope(cache, session, view, attachment).unwrap();
+    Vec<tex::TextureViewRef> live;
+    for (unsigned i {}; i < 64; ++i) {
+        desc.extent.width = 4 + i % 2;
+        live.push(queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap());
+        auto temporary = prepare_color_scope(cache, session, live[usize(i)], attachment).unwrap();
+        EXPECT_NE(temporary->Info().framebuffer, original->Info().framebuffer);
+    }
+    auto recreated = prepare_color_scope(cache, session, view, attachment).unwrap();
+    EXPECT_NE(recreated->Info().framebuffer, original->Info().framebuffer);
+    EXPECT_EQ(recreated->Info().render_pass, original->Info().render_pass);
+    auto lifetime = tex::BackendAccess::ViewStorage(view).downgrade();
+    view = {};
+    EXPECT_FALSE(lifetime.expired());
+    original.reset();
+    recreated.reset();
+    EXPECT_TRUE(lifetime.expired());
+    cache.collect();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
 TEST(VulkanRenderer, SubmittedFrameTimeoutRetainsOwnersUntilCompletion) {
     auto created = vk::DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";

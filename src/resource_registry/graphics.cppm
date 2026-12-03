@@ -1,10 +1,12 @@
 export module vrento:resource_registry.graphics;
 import rstd;
 import :resource;
+import :texture.core;
 import :vulkan.api;
 export import :vulkan.driver_cache;
 
 import :resource_registry.descriptor;
+import :resource_registry.graphics_probe;
 import :resource_registry.resource_key;
 
 using rstd::collections::HashMap;
@@ -362,8 +364,38 @@ private:
 };
 
 class FramebufferRegistry {
+    friend class GraphicsScopeRegistry;
+
+    static auto CreateFramebuffer(const Device& device, VkRenderPass pass, VkExtent2D extent,
+                                  rstd::uint32_t layers, slice<VkImageView> views,
+                                  detail::GraphicsProbe* probe)
+        -> Result<vvk::Framebuffer, resource::ResourceError> {
+        VkFramebufferCreateInfo info {
+            .sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .pNext           = nullptr,
+            .renderPass      = pass,
+            .attachmentCount = static_cast<rstd::uint32_t>(views.len().to_primitive()),
+            .pAttachments    = views.as_raw_ptr(),
+            .width           = extent.width,
+            .height          = extent.height,
+            .layers          = layers,
+        };
+        vvk::Framebuffer framebuffer;
+        auto created = [&] {
+            auto create = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferCreate);
+            return device.observe_result(device.handle().CreateFramebuffer(info, framebuffer));
+        }();
+        if (created != VK_SUCCESS)
+            return Err(
+                resource::ResourceError { .message = "create framebuffer failed"_Str,
+                                          .source  = Some(resource::ResourceErrorSource::Native(
+                                              static_cast<rstd::int32_t>(created))) });
+        return Ok(rstd::move(framebuffer));
+    }
+
 public:
-    auto TryEnsure(const Device& device, const FramebufferResourceRequest& request)
+    auto TryEnsure(const Device& device, const FramebufferResourceRequest& request,
+                   detail::GraphicsProbe* probe = nullptr)
         -> Result<FramebufferResourceResult, resource::ResourceError> {
         if (request.render_pass == VK_NULL_HANDLE || request.attachments.is_empty()) {
             return Err(resource::ResourceError {
@@ -371,9 +403,13 @@ public:
                 .message = "framebuffer render pass or attachments unavailable"_Str });
         }
 
-        auto desc = MakeFramebufferResourceDesc(request);
-        auto key  = MakeFramebufferCacheKey(desc);
-        auto slot = m_entries.get_mut(key);
+        auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferKey);
+        auto desc   = MakeFramebufferResourceDesc(request);
+        auto key    = MakeFramebufferCacheKey(desc);
+        (void)key_work.finish();
+        auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferLookup);
+        auto slot   = m_entries.get_mut(key);
+        (void)lookup.finish();
         if (slot.is_some()) {
             ++(**slot).observed_count;
             return Ok(FramebufferResourceResult {
@@ -390,24 +426,10 @@ public:
         for (const auto& attachment : desc.attachments)
             attachment_views.push(VkImageView(attachment.view));
 
-        VkFramebufferCreateInfo info {
-            .sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-            .pNext           = nullptr,
-            .renderPass      = desc.render_pass,
-            .attachmentCount = static_cast<rstd::uint32_t>(attachment_views.len().to_primitive()),
-            .pAttachments    = attachment_views.data(),
-            .width           = desc.extent.width,
-            .height          = desc.extent.height,
-            .layers          = desc.layers,
-        };
-        vvk::Framebuffer framebuffer;
-        auto             created = device.handle().CreateFramebuffer(info, framebuffer);
-        if (created != VK_SUCCESS)
-            return Err(
-                resource::ResourceError { .message = "create framebuffer failed"_Str,
-                                          .source  = Some(resource::ResourceErrorSource::Native(
-                                              static_cast<rstd::int32_t>(created))) });
-        auto shared = Arc<vvk::Framebuffer>::make(rstd::move(framebuffer));
+        auto created = CreateFramebuffer(device, desc.render_pass, desc.extent, desc.layers,
+                                         attachment_views.as_slice(), probe);
+        if (created.is_err()) return Err(rstd::move(created).unwrap_err());
+        auto shared = Arc<vvk::Framebuffer>::make(rstd::move(created).unwrap());
         auto handle = NextHandle();
         (void)m_handles.insert(handle, shared.downgrade());
         (void)m_entries.insert(key.clone(),
@@ -425,9 +447,10 @@ public:
         });
     }
 
-    auto Ensure(const Device& device, const FramebufferResourceRequest& request)
+    auto Ensure(const Device& device, const FramebufferResourceRequest& request,
+                detail::GraphicsProbe* probe = nullptr)
         -> Option<FramebufferResourceResult> {
-        return TryEnsure(device, request).ok();
+        return TryEnsure(device, request, probe).ok();
     }
     void PruneExpired() {
         m_entries.retain([&](const FramebufferCacheKey&, Entry& entry) {
@@ -492,6 +515,8 @@ struct RenderPassResourceResult {
 };
 
 class RenderPassRegistry {
+    friend class GraphicsScopeRegistry;
+
     struct KeyMemo {
         RenderPassResourceDesc desc;
         RenderPassCacheKey     key;
@@ -499,23 +524,32 @@ class RenderPassRegistry {
     Option<KeyMemo> m_last_key;
     u64             m_key_builds{};
 
+    static bool LoadsUndefinedAttachment(const RenderPassResourceDesc& desc) {
+        return (desc.has_color_attachment && desc.color_load_op == VK_ATTACHMENT_LOAD_OP_LOAD &&
+                desc.color_initial_layout == VK_IMAGE_LAYOUT_UNDEFINED) ||
+               (desc.has_depth_attachment && desc.depth_load_op == VK_ATTACHMENT_LOAD_OP_LOAD &&
+                desc.depth_initial_layout == VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+    static auto InvalidLoad() -> resource::ResourceError {
+        return { .kind    = resource::ResourceErrorKind::InvalidUse,
+                 .message = "render pass loads undefined attachment"_Str };
+    }
+
 public:
     auto key_builds() const -> u64 { return m_key_builds; }
-    auto TryEnsure(const Device& device, const RenderPassResourceDesc& desc)
+    auto TryEnsure(const Device& device, const RenderPassResourceDesc& desc,
+                   detail::GraphicsProbe* probe = nullptr)
         -> Result<RenderPassResourceResult, resource::ResourceError> {
-        if ((desc.has_color_attachment && desc.color_load_op == VK_ATTACHMENT_LOAD_OP_LOAD &&
-             desc.color_initial_layout == VK_IMAGE_LAYOUT_UNDEFINED) ||
-            (desc.has_depth_attachment && desc.depth_load_op == VK_ATTACHMENT_LOAD_OP_LOAD &&
-             desc.depth_initial_layout == VK_IMAGE_LAYOUT_UNDEFINED))
-            return Err(resource::ResourceError {
-                .kind    = resource::ResourceErrorKind::InvalidUse,
-                .message = "render pass loads undefined attachment"_Str });
+        if (LoadsUndefinedAttachment(desc)) return Err(InvalidLoad());
         if (!m_last_key || m_last_key->desc != desc) {
+            auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassKey);
             m_last_key = Some(KeyMemo { desc, MakeRenderPassCacheKey(desc) });
             ++m_key_builds;
         }
         const auto& key = m_last_key->key;
+        auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassLookup);
         auto slot = m_entries.get_mut(key);
+        (void)lookup.finish();
         if (slot.is_some()) {
             ++(**slot).observed_count;
             return Ok(RenderPassResourceResult {
@@ -527,7 +561,7 @@ public:
             });
         }
 
-        auto created = CreateRenderPass(device, desc);
+        auto created = CreateRenderPass(device, desc, probe);
         if (created.is_err()) return Err(rstd::move(created).unwrap_err());
         auto shared = Arc<vvk::RenderPass>::make(rstd::move(*created));
         auto handle = NextHandle();
@@ -547,9 +581,10 @@ public:
         });
     }
 
-    auto Ensure(const Device& device, const RenderPassResourceDesc& desc)
+    auto Ensure(const Device& device, const RenderPassResourceDesc& desc,
+                detail::GraphicsProbe* probe = nullptr)
         -> Option<RenderPassResourceResult> {
-        return TryEnsure(device, desc).ok();
+        return TryEnsure(device, desc, probe).ok();
     }
     auto Ensure(const Device& device, const PipelineResourceRequest& request)
         -> Option<RenderPassResourceResult> {
@@ -597,7 +632,8 @@ private:
 
     using HandleMap = HashMap<resource::RenderPassHandle, Weak<vvk::RenderPass>>;
 
-    static auto CreateRenderPass(const Device& device, const RenderPassResourceDesc& desc)
+    static auto CreateRenderPass(const Device& device, const RenderPassResourceDesc& desc,
+                                 detail::GraphicsProbe* probe)
         -> Result<vvk::RenderPass, resource::ResourceError> {
         const bool              has_color   = desc.has_color_attachment;
         const bool              has_resolve = has_color && desc.has_resolve_attachment;
@@ -689,7 +725,10 @@ private:
             .pDependencies   = &dependency,
         };
         vvk::RenderPass pass;
-        auto            created = device.handle().CreateRenderPass(create, pass);
+        auto created = [&] {
+            auto creation = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassCreate);
+            return device.observe_result(device.handle().CreateRenderPass(create, pass));
+        }();
         if (created != VK_SUCCESS)
             return Err(
                 resource::ResourceError { .message = "create render pass failed"_Str,
@@ -702,6 +741,173 @@ private:
     u64       m_generation { 1 };
     u64       m_next_index { 0 };
     HandleMap m_handles;
+};
+
+namespace detail
+{
+// Clock eviction keeps hits cheap and leaves every slot available to a stable working set.
+template<class Key, class Value, unsigned Capacity, GraphicsEvent Evicted>
+class GraphicsWorkingSet {
+    struct Entry {
+        Value    value;
+        unsigned slot;
+        bool     recent { true };
+    };
+    HashMap<Key, Entry> entries_;
+    Option<Key>         slots_[Capacity];
+    unsigned            next_ {};
+
+    void advance() { next_ = (next_ + 1) % Capacity; }
+
+public:
+    auto get(const Key& key) -> const Value* {
+        auto found = entries_.get_mut(key);
+        if (! found) return nullptr;
+        (**found).recent = true;
+        return &(**found).value;
+    }
+
+    void insert(Key key, Value value, GraphicsProbe* probe) {
+        if (entries_.len() == usize(Capacity)) {
+            while (true) {
+                auto oldest = entries_.get_mut(*slots_[next_]);
+                if (! (**oldest).recent) break;
+                (**oldest).recent = false;
+                advance();
+            }
+            (void)entries_.remove(*slots_[next_]);
+            GraphicsProbe::record(probe, Evicted);
+        } else {
+            while (slots_[next_]) advance();
+        }
+        slots_[next_] = Some(Key(key));
+        (void)entries_.insert(rstd::move(key), Entry { rstd::move(value), next_ });
+        advance();
+    }
+
+    auto retain(auto keep) -> usize {
+        auto before = entries_.len();
+        entries_.retain([&](const Key&, Entry& entry) {
+            if (keep(entry.value)) return true;
+            slots_[entry.slot] = None();
+            return false;
+        });
+        return before - entries_.len();
+    }
+
+    auto clear() -> usize {
+        auto removed = entries_.len();
+        entries_.clear();
+        for (auto& slot : slots_) slot = None();
+        next_ = 0;
+        return removed;
+    }
+};
+} // namespace detail
+
+class GraphicsScopeRegistry {
+    struct FramebufferEntry {
+        Arc<vvk::Framebuffer>    framebuffer;
+        Weak<texture::ViewState> views[3] { Weak<texture::ViewState>::make(),
+                                            Weak<texture::ViewState>::make(),
+                                            Weak<texture::ViewState>::make() };
+        unsigned                 count {};
+    };
+
+    detail::GraphicsWorkingSet<RenderPassRuntimeKey, Arc<vvk::RenderPass>, 16,
+                               detail::GraphicsEvent::RenderPassEvicted> passes_;
+    detail::GraphicsWorkingSet<ScopeFramebufferKey, FramebufferEntry, 64,
+                               detail::GraphicsEvent::FramebufferEvicted> framebuffers_;
+
+public:
+    struct Resources {
+        Arc<vvk::RenderPass>   render_pass;
+        Arc<vvk::Framebuffer> framebuffer;
+    };
+
+    auto TryEnsure(const Device& device, const RenderPassResourceDesc& desc, VkExtent2D extent,
+                   slice<texture::TextureViewRef> views, slice<VkImageView> native_views,
+                   detail::GraphicsProbe* probe) -> Result<Resources, resource::ResourceError> {
+        if (views.is_empty() || views.len() > usize(3) || views.len() != native_views.len())
+            return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::InvalidUse,
+                                                  .message = "invalid scope attachments"_Str });
+        auto pass = TryEnsureRenderPass(device, desc, probe);
+        if (pass.is_err()) return Err(rstd::move(pass).unwrap_err());
+        auto framebuffer = TryEnsureFramebuffer(device, ***pass, desc, extent, views,
+                                                native_views, probe);
+        if (framebuffer.is_err()) return Err(rstd::move(framebuffer).unwrap_err());
+        return Ok(Resources { rstd::move(pass).unwrap(), rstd::move(framebuffer).unwrap() });
+    }
+
+    void PruneExpired(detail::GraphicsProbe* probe) {
+        auto removed = framebuffers_.retain([](const FramebufferEntry& entry) {
+            for (unsigned i {}; i < entry.count; ++i)
+                if (entry.views[i].expired()) return false;
+            return true;
+        });
+        detail::GraphicsProbe::record(probe, detail::GraphicsEvent::FramebufferExpired, removed);
+    }
+
+    void Reset(detail::GraphicsProbe* probe) {
+        detail::GraphicsProbe::record(probe, detail::GraphicsEvent::FramebufferReset,
+                                      framebuffers_.clear());
+        detail::GraphicsProbe::record(probe, detail::GraphicsEvent::RenderPassReset, passes_.clear());
+    }
+
+private:
+    auto TryEnsureRenderPass(const Device& device, const RenderPassResourceDesc& desc,
+                             detail::GraphicsProbe* probe)
+        -> Result<Arc<vvk::RenderPass>, resource::ResourceError> {
+        using enum detail::GraphicsEvent;
+        if (RenderPassRegistry::LoadsUndefinedAttachment(desc))
+            return Err(RenderPassRegistry::InvalidLoad());
+        auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassKey);
+        auto key      = RenderPassRuntimeKey(desc);
+        (void)key_work.finish();
+        auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassLookup);
+        auto found  = passes_.get(key);
+        (void)lookup.finish();
+        detail::GraphicsProbe::record(probe, found ? RenderPassHit : RenderPassMiss);
+        if (found) return Ok(found->clone());
+        auto created = RenderPassRegistry::CreateRenderPass(device, desc, probe);
+        if (created.is_err()) return Err(rstd::move(created).unwrap_err());
+        auto shared = Arc<vvk::RenderPass>::make(rstd::move(created).unwrap());
+        passes_.insert(key, shared.clone(), probe);
+        return Ok(rstd::move(shared));
+    }
+
+    auto TryEnsureFramebuffer(const Device& device, VkRenderPass pass,
+                              const RenderPassResourceDesc& desc, VkExtent2D extent,
+                              slice<texture::TextureViewRef> views, slice<VkImageView> native_views,
+                              detail::GraphicsProbe* probe)
+        -> Result<Arc<vvk::Framebuffer>, resource::ResourceError> {
+        using enum detail::GraphicsEvent;
+        auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferKey);
+        // The single subpass and its dependency are fixed; layouts and load/store may differ.
+        auto key = ScopeFramebufferKey { MakePipelinePassSignature(desc), extent.width, extent.height };
+        for (usize i {}; i < views.len(); ++i) {
+            const auto& owner = texture::BackendAccess::ViewStorage(views[i]);
+            key.views[i.to_primitive()] = reinterpret_cast<rstd::uintptr_t>(&*owner);
+            key.native_views[i.to_primitive()] = native_views[i];
+        }
+        (void)key_work.finish();
+        auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferLookup);
+        auto found  = framebuffers_.get(key);
+        (void)lookup.finish();
+        detail::GraphicsProbe::record(probe, found ? FramebufferHit : FramebufferMiss);
+        if (found) return Ok(found->framebuffer.clone());
+        auto created = FramebufferRegistry::CreateFramebuffer(device, pass, extent, 1,
+                                                              native_views, probe);
+        if (created.is_err()) return Err(rstd::move(created).unwrap_err());
+        auto shared = Arc<vvk::Framebuffer>::make(rstd::move(created).unwrap());
+        auto entry  = FramebufferEntry { .framebuffer = shared.clone(),
+                                         .count = unsigned(views.len().to_primitive()) };
+        // Weak references keep the keyed allocations distinct without pinning views or leases.
+        for (usize i {}; i < views.len(); ++i)
+            entry.views[i.to_primitive()] = texture::BackendAccess::ViewStorage(views[i]).downgrade();
+        framebuffers_.insert(key, rstd::move(entry), probe);
+        return Ok(rstd::move(shared));
+    }
 };
 
 inline auto

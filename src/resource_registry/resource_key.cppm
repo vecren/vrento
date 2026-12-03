@@ -657,42 +657,68 @@ MakeFramebufferResourceDesc(const FramebufferResourceRequest& request) {
     };
 }
 
-inline void WriteRenderPassDesc(PipelineKeyWriter& writer, const RenderPassResourceDesc& desc) {
+inline void WriteRenderPassDesc(auto& writer, const RenderPassResourceDesc& desc) {
+    auto scalar = [&](auto value) { writer.writeU64(static_cast<rstd::uint64_t>(value)); };
     const bool has_resolve = desc.has_resolve_attachment;
     writer.writeBool(desc.has_color_attachment);
-    WritePipelineScalar(writer, desc.depth_format);
-    WritePipelineScalar(writer, desc.samples);
+    scalar(desc.depth_format);
+    scalar(desc.samples);
     if (desc.has_color_attachment) {
-        WritePipelineScalar(writer, desc.color_format);
-        WritePipelineScalar(writer, desc.color_initial_layout);
-        WritePipelineScalar(writer, desc.color_final_layout);
-        WritePipelineScalar(writer, desc.color_load_op);
-        WritePipelineScalar(writer, desc.color_store_op);
-        WritePipelineScalar(writer, desc.color_stencil_load_op);
-        WritePipelineScalar(writer, desc.color_stencil_store_op);
-        WritePipelineScalar(writer, desc.color_attachment_layout);
+        scalar(desc.color_format);
+        scalar(desc.color_initial_layout);
+        scalar(desc.color_final_layout);
+        scalar(desc.color_load_op);
+        scalar(desc.color_store_op);
+        scalar(desc.color_stencil_load_op);
+        scalar(desc.color_stencil_store_op);
+        scalar(desc.color_attachment_layout);
         writer.writeBool(has_resolve);
         if (has_resolve) {
-            WritePipelineScalar(writer, desc.resolve_initial_layout);
-            WritePipelineScalar(writer, desc.resolve_final_layout);
-            WritePipelineScalar(writer, desc.resolve_load_op);
-            WritePipelineScalar(writer, desc.resolve_store_op);
-            WritePipelineScalar(writer, desc.resolve_stencil_load_op);
-            WritePipelineScalar(writer, desc.resolve_stencil_store_op);
-            WritePipelineScalar(writer, desc.resolve_attachment_layout);
+            scalar(desc.resolve_initial_layout);
+            scalar(desc.resolve_final_layout);
+            scalar(desc.resolve_load_op);
+            scalar(desc.resolve_store_op);
+            scalar(desc.resolve_stencil_load_op);
+            scalar(desc.resolve_stencil_store_op);
+            scalar(desc.resolve_attachment_layout);
         }
     }
     writer.writeBool(desc.has_depth_attachment);
     if (desc.has_depth_attachment) {
-        WritePipelineScalar(writer, desc.depth_initial_layout);
-        WritePipelineScalar(writer, desc.depth_final_layout);
-        WritePipelineScalar(writer, desc.depth_load_op);
-        WritePipelineScalar(writer, desc.depth_store_op);
-        WritePipelineScalar(writer, desc.depth_stencil_load_op);
-        WritePipelineScalar(writer, desc.depth_stencil_store_op);
-        WritePipelineScalar(writer, desc.depth_attachment_layout);
+        scalar(desc.depth_initial_layout);
+        scalar(desc.depth_final_layout);
+        scalar(desc.depth_load_op);
+        scalar(desc.depth_store_op);
+        scalar(desc.depth_stencil_load_op);
+        scalar(desc.depth_stencil_store_op);
+        scalar(desc.depth_attachment_layout);
     }
 }
+
+class RenderPassRuntimeKey {
+    rstd::uint32_t fields_[27] {};
+    unsigned count_ {};
+    rstd::uint64_t hash_ { 14695981039346656037ULL };
+
+    void writeU64(rstd::uint64_t value) {
+        fields_[count_++] = static_cast<rstd::uint32_t>(value);
+        hash_ = (hash_ ^ value) * 1099511628211ULL;
+    }
+    void writeBool(bool value) { writeU64(value); }
+    friend void WriteRenderPassDesc<>(RenderPassRuntimeKey&, const RenderPassResourceDesc&);
+
+public:
+    explicit RenderPassRuntimeKey(const RenderPassResourceDesc& desc) {
+        WriteRenderPassDesc(*this, desc);
+    }
+    auto hash() const -> rstd::uint64_t { return hash_; }
+    bool operator==(const RenderPassRuntimeKey& other) const {
+        if (count_ != other.count_) return false;
+        for (unsigned i {}; i < count_; ++i)
+            if (fields_[i] != other.fields_[i]) return false;
+        return true;
+    }
+};
 
 inline PipelineCacheKey ToPipelineCacheKey(CanonicalCacheKeyData data) {
     return PipelineCacheKey { .value = data.value, .bytes = rstd::move(data.bytes) };
@@ -767,6 +793,14 @@ inline auto MakePipelinePassSignature(const RenderPassResourceDesc& pass) -> Pip
                  (pass.has_resolve_attachment ? 4u : 0u) };
 }
 
+struct ScopeFramebufferKey {
+    PipelinePassSignature          pass;
+    rstd::uint32_t                 width, height;
+    rstd::uintptr_t                views[3] {};
+    VkImageView                    native_views[3] {};
+    bool operator==(const ScopeFramebufferKey&) const = default;
+};
+
 inline auto MakePipelineVariantKey(u64 state, u64 generation, const RenderPassResourceDesc& pass)
     -> PipelineVariantKey {
     auto signature = MakePipelinePassSignature(pass);
@@ -817,6 +851,30 @@ inline FramebufferCacheKey MakeFramebufferCacheKey(const FramebufferResourceRequ
 
 export namespace rstd
 {
+
+template<>
+struct Impl<hash::Hash, vrento::vulkan::RenderPassRuntimeKey>
+    : ImplBase<vrento::vulkan::RenderPassRuntimeKey> {
+    template<typename H>
+        requires Impled<H, hash::Hasher>
+    void hash(H& state) const noexcept {
+        hash::hash_into(this->self().hash(), state);
+    }
+};
+
+template<>
+struct Impl<hash::Hash, vrento::vulkan::ScopeFramebufferKey>
+    : ImplBase<vrento::vulkan::ScopeFramebufferKey> {
+    template<typename H>
+        requires Impled<H, hash::Hasher>
+    void hash(H& state) const noexcept {
+        const auto& key = this->self();
+        hash::hash_into((rstd::uint64_t(key.pass.color) << 32) | rstd::uint32_t(key.pass.depth), state);
+        hash::hash_into((rstd::uint32_t(key.pass.samples) << 3) | key.pass.attachments, state);
+        hash::hash_into((rstd::uint64_t(key.width) << 32) | key.height, state);
+        for (auto view : key.views) hash::hash_into(view, state);
+    }
+};
 
 template<>
 struct Impl<hash::Hash, vrento::vulkan::PipelineVariantKey>
