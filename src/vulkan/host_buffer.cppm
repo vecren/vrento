@@ -25,7 +25,8 @@ struct GraphHostBufferBinding {
         -> Result<empty, GraphExecutionError> {
         if (! buffer.valid() || ! bytes || use.range.offset > bytes || ! use.range.size ||
             use.range.size > bytes - use.range.offset || use.access != GraphAccess::Read ||
-            use.version || (use.usage != PassUsage::Storage && use.usage != PassUsage::Transfer))
+            use.version || (use.usage != PassUsage::Storage && use.usage != PassUsage::Uniform &&
+                            use.usage != PassUsage::Transfer))
             return Err(GraphExecutionError { GraphExecutionStage::Access });
         auto command = native_recording(work, session);
         if (command.is_err())
@@ -36,8 +37,9 @@ struct GraphHostBufferBinding {
                 vrento::vulkan::GraphExecutionCause::Texture(command.unwrap_err()) });
         VkBufferMemoryBarrier barrier { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
         barrier.srcAccessMask       = VK_ACCESS_HOST_WRITE_BIT;
-        barrier.dstAccessMask       = use.usage == PassUsage::Storage ? VK_ACCESS_SHADER_READ_BIT
-                                                                      : VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.dstAccessMask       = use.usage == PassUsage::Storage   ? VK_ACCESS_SHADER_READ_BIT
+                                      : use.usage == PassUsage::Uniform ? VK_ACCESS_UNIFORM_READ_BIT
+                                                                         : VK_ACCESS_TRANSFER_READ_BIT;
         barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer                                            = buffer.handle();
         barrier.offset                                            = use.range.offset;
