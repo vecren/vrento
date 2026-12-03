@@ -6,6 +6,7 @@ import rstd.test;
 import vrento;
 
 #include "../src/vulkan/impl/ExtensionNames.hpp"
+#include "../src/vulkan/impl/IncrementalPresent.hpp"
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
@@ -107,6 +108,96 @@ TEST(ExtensionNames, SurfaceMaintenanceDependencies) {
     no_surface[usize()].required = true;
     rstd_assert(SelectInstanceExtensionNames(supported, no_surface.as_slice()).is_err());
 }
+
+TEST(IncrementalPresent, OptionalDeviceExtension) {
+    using vrento::vulkan::detail::SelectDeviceExtensionNames;
+    const auto swapchain = "VK_KHR_swapchain"_str;
+    const auto incremental_present = "VK_KHR_incremental_present"_str;
+    auto supported = BTreeSet<String>::make();
+    supported.insert(String::make(swapchain));
+    array<Extension, 1> requested { Extension { true, swapchain } };
+
+    auto fallback = SelectDeviceExtensionNames(
+        supported, Vec<Extension>::from(requested.as_slice()), true).unwrap();
+    rstd_assert(fallback.len() == usize(1));
+    rstd_assert(fallback[usize()].as_ref().to_str().unwrap() == swapchain);
+
+    supported.insert(String::make(incremental_present));
+    auto enabled = SelectDeviceExtensionNames(
+        supported, Vec<Extension>::from(requested.as_slice()), true).unwrap();
+    rstd_assert(enabled.len() == usize(2));
+    rstd_assert(enabled[usize()].as_ref().to_str().unwrap() == incremental_present);
+
+    auto offscreen = SelectDeviceExtensionNames(
+        supported, Vec<Extension>::from(requested.as_slice()), false).unwrap();
+    rstd_assert(offscreen.len() == usize(1));
+    rstd_assert(offscreen[usize()].as_ref().to_str().unwrap() == swapchain);
+
+    array<Extension, 1> standalone { Extension { false, incremental_present } };
+    rstd_assert(SelectDeviceExtensionNames(
+        supported, Vec<Extension>::from(standalone.as_slice()), true).unwrap().is_empty());
+}
+
+TEST(IncrementalPresent, IdentityTransforms) {
+    using vrento::vulkan::detail::CanUseIncrementalPresent;
+    constexpr auto identity = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    constexpr auto rotated = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+    rstd_assert(CanUseIncrementalPresent(true, identity, identity));
+    rstd_assert(! CanUseIncrementalPresent(false, identity, identity));
+    rstd_assert(! CanUseIncrementalPresent(true, identity, rotated));
+    rstd_assert(! CanUseIncrementalPresent(true, rotated, identity));
+    rstd_assert(! CanUseIncrementalPresent(true, rotated, rotated));
+}
+
+TEST(IncrementalPresent, HeadlessSurface) {
+    using namespace vrento::vulkan;
+    Instance instance;
+    array<Extension, 2> instance_extensions {
+        Extension { false, "VK_KHR_surface"_str },
+        Extension { false, "VK_EXT_headless_surface"_str },
+    };
+    if (Instance::TryCreate(instance, instance_extensions.as_slice(), {}).is_err())
+        GTEST_SKIP() << "Vulkan unavailable";
+    if (! instance.supportExt("VK_EXT_headless_surface"_str))
+        GTEST_SKIP() << "VK_EXT_headless_surface unavailable";
+
+    const auto& dispatch = instance.inst().Dispatch();
+    const auto create_surface = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
+        dispatch.resolver(dispatch.instance, "vkCreateHeadlessSurfaceEXT"));
+    rstd_assert(create_surface);
+    VkHeadlessSurfaceCreateInfoEXT info { VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT };
+    VkSurfaceKHR surface {};
+    rstd_assert(create_surface(*instance.inst(), &info, nullptr, &surface) == VK_SUCCESS);
+    instance.setSurface(surface);
+
+    array<Extension, 1> device_extensions { Extension { true, "VK_KHR_swapchain"_str } };
+    auto check = [&](const vvk::PhysicalDevice& gpu) {
+        return Device::CheckGPU(gpu, device_extensions.as_slice(), surface);
+    };
+    auto predicate = CheckGpuOp::from_ref(check);
+    if (instance.TryChoosePhysicalDevice(predicate.as_mut_ref()).is_err())
+        GTEST_SKIP() << "No GPU supports headless presentation";
+
+    Device device;
+    Device::TryCreate(instance, device_extensions.as_slice(), { 32, 32 }, device).unwrap();
+    const auto extension = "VK_KHR_incremental_present"_str;
+    const bool advertised = device.supportExt(extension);
+    bool enabled = false;
+    for (const auto& name : device.enabled_device_extensions())
+        enabled |= name.as_ref().to_str().unwrap() == extension;
+    rstd_assert(enabled == advertised);
+    rstd_assert(device.capabilities().incremental_present == advertised);
+
+    VkSurfaceCapabilitiesKHR caps {};
+    rstd_assert(instance.gpu().GetSurfaceCapabilitiesKHR(surface, caps) == VK_SUCCESS);
+    const bool expected = advertised &&
+        caps.currentTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    rstd_assert(device.swapchain().supports_incremental_present() == expected);
+    rstd_assert(device.recreateSwapchainResult(surface, { 64, 64 }) == VK_SUCCESS);
+    rstd_assert(device.swapchain().supports_incremental_present() == expected);
+    device.releaseSwapchain();
+    rstd_assert(! device.swapchain().supports_incremental_present());
+}
 } // namespace vrento_test::extension_names
 
 namespace vrento_test::device_session
@@ -172,6 +263,10 @@ TEST(DeviceSession, DefaultsAndSharedOwner) {
     {
         auto session = DeviceSession::create().unwrap();
         rstd_assert(session.valid() && ! session.has_surface());
+        rstd_assert(! session.device().capabilities().incremental_present);
+        rstd_assert(! session.device().swapchain().supports_incremental_present());
+        for (const auto& name : session.device().enabled_device_extensions())
+            rstd_assert(name.as_ref().to_str().unwrap() != "VK_KHR_incremental_present"_str);
         rstd_assert(session.instance_owner().api_version() == WP_VULKAN_VERSION);
         rstd_assert(session.instance() == *session.instance_owner().inst());
         rstd_assert(session.device().instance_handle() == session.instance());

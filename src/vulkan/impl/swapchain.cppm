@@ -13,6 +13,8 @@ import rstd.log;
 using namespace rstd::prelude;
 using namespace vrento::vulkan;
 
+#include "IncrementalPresent.hpp"
+
 struct SwapChainSupportDetails {
     VkSurfaceCapabilitiesKHR capabilities;
     Vec<VkSurfaceFormatKHR>  formats;
@@ -114,6 +116,7 @@ void Swapchain::reset() {
     m_present_mode = {};
     m_composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     m_present_timing = {};
+    m_incremental_present = false;
 }
 const vvk::SwapchainKHR& Swapchain::handle() const { return m_handle; }
 VkFormat                 Swapchain::format() const { return m_format.format; }
@@ -155,6 +158,8 @@ auto Swapchain::CreateResult(Device& device, VkSurfaceKHR surface, VkExtent2D ex
     if (!transform_bit || (transform_bit & (transform_bit - 1)) ||
         !(surfaceCapabilities.supportedTransforms & transform_bit))
         return VK_ERROR_FEATURE_NOT_PRESENT;
+    swap.m_incremental_present = detail::CanUseIncrementalPresent(
+        device.capabilities().incremental_present, surfaceCapabilities.currentTransform, pre_transform);
 
     rstd::uint32_t image_count = surfaceCapabilities.minImageCount + 1;
     if (surfaceCapabilities.maxImageCount > 0 && image_count > surfaceCapabilities.maxImageCount)

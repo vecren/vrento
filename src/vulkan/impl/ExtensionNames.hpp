@@ -37,6 +37,24 @@ static auto SelectExtensionNames(const BTreeSet<String>& supported, slice<Extens
     return Ok(rstd::move(names));
 }
 
+static auto SelectDeviceExtensionNames(const BTreeSet<String>& supported,
+                                       Vec<Extension> requested, bool has_surface)
+    -> Result<Vec<CString>, String> {
+    const auto incremental_present = "VK_KHR_incremental_present"_str;
+    bool requests_swapchain = false;
+    for (const auto& extension : requested)
+        requests_swapchain |= extension.name == "VK_KHR_swapchain"_str;
+    if (has_surface && requests_swapchain && supported.contains("VK_KHR_swapchain"_str)) {
+        requested.push({ false, incremental_present });
+    } else {
+        for (const auto& extension : requested)
+            if (extension.name == incremental_present && extension.required)
+                return Err("VK_KHR_incremental_present dependencies"_Str);
+        requested.retain([&](const auto& extension) { return extension.name != incremental_present; });
+    }
+    return SelectExtensionNames(supported, requested.as_slice());
+}
+
 static auto SelectInstanceExtensionNames(const BTreeSet<String>& supported,
                                          slice<Extension> requested)
     -> Result<Vec<CString>, String> {

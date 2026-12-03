@@ -197,7 +197,8 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         requested.push({ true, "VK_KHR_timeline_semaphore"_str });
     if (device.m_extensions.contains("VK_KHR_portability_subset"_str))
         requested.push({ true, "VK_KHR_portability_subset"_str });
-    auto selected = detail::SelectExtensionNames(device.m_extensions, requested.as_slice());
+    auto selected = detail::SelectDeviceExtensionNames(
+        device.m_extensions, rstd::move(requested), rq_surface);
     if (selected.is_err())
         return Err(BackendError { "select device extensions"_Str,
                                   BackendCause::Unsupported(selected.unwrap_err()) });
@@ -497,6 +498,7 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         .present_timing = present_timing,
         .present_at_absolute_time = present_at_absolute_time,
         .google_display_timing = tested_exts.contains("VK_GOOGLE_display_timing"_str),
+        .incremental_present = tested_exts.contains("VK_KHR_incremental_present"_str),
     };
 
     if (rq_surface) {

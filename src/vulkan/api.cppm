@@ -624,6 +624,8 @@ public:
     VkPresentModeKHR         presentMode() const;
     VkCompositeAlphaFlagBitsKHR composite_alpha() const;
     auto                     present_timing() const -> SwapchainPresentTiming { return m_present_timing; }
+    // Uses the surface and pre-transform captured at swapchain creation.
+    bool supports_incremental_present() const noexcept { return m_incremental_present; }
     slice<ImageParameters>   images() const;
     void                     reset();
 
@@ -634,6 +636,7 @@ private:
     VkPresentModeKHR     m_present_mode {};
     VkCompositeAlphaFlagBitsKHR m_composite_alpha { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR };
     SwapchainPresentTiming m_present_timing;
+    bool m_incremental_present { false };
     Vec<ImageParameters> m_images;
     Vec<vvk::ImageView>  m_imageviews;
 };
@@ -769,6 +772,7 @@ struct DeviceCapabilities {
     bool           present_timing { false };
     bool           present_at_absolute_time { false };
     bool           google_display_timing { false };
+    bool           incremental_present { false };
 
     bool shadow_multi_viewport() const noexcept {
         return multi_viewport && shader_output_viewport_index;
