@@ -101,6 +101,7 @@ class DeviceSession {
         }
     };
     rstd::sync::Arc<State> state_;
+    Option<rstd::sync::Arc<GraphicsResources>> graphics_;
     explicit DeviceSession(rstd::sync::Arc<State> state): state_(rstd::move(state)) {}
 
 public:
@@ -117,13 +118,23 @@ public:
         auto operator=(const QueueAccess&) -> QueueAccess& = delete;
         auto operator=(QueueAccess&&) -> QueueAccess& = delete;
     };
-    DeviceSession(const DeviceSession& other): state_(other.state_.clone()) {}
+    DeviceSession(const DeviceSession& other)
+        : state_(other.state_.clone()), graphics_(other.graphics_.clone()) {}
     auto operator=(const DeviceSession& other) -> DeviceSession& {
-        if (this != &other) state_ = other.state_.clone();
+        if (this != &other) {
+            graphics_ = other.graphics_.clone();
+            state_ = other.state_.clone();
+        }
         return *this;
     }
     DeviceSession(DeviceSession&&)                    = default;
-    auto operator=(DeviceSession&&) -> DeviceSession& = default;
+    auto operator=(DeviceSession&& other) -> DeviceSession& {
+        if (this != &other) {
+            graphics_ = rstd::move(other.graphics_);
+            state_ = rstd::move(other.state_);
+        }
+        return *this;
+    }
 
     static auto create(DeviceSessionOptions                        options = {},
                        Option<mut_ref<dyn<SessionSurfaceFactory>>> surface = None())
@@ -250,7 +261,20 @@ public:
         return observe_result(device().handle().WaitIdle());
     }
     auto device() const -> const Device& { return state_->device; }
-    auto graphics_resources() const -> GraphicsResources& { return state_->graphics; }
+    auto graphics_resources() const -> GraphicsResources& { return graphics_ ? **graphics_ : state_->graphics; }
+    // Each registry remains thread-confined; the device, textures and queue guard remain shared.
+    auto with_isolated_graphics() const -> Result<DeviceSession, DeviceSessionError> {
+        if (! valid()) return Err(DeviceSessionError { DeviceSessionStage::Invalid });
+        if (lost()) return Err(DeviceSessionError { DeviceSessionStage::Lost, VK_ERROR_DEVICE_LOST });
+        DeviceSession copy(state_.clone());
+        copy.graphics_ = Some(rstd::sync::Arc<GraphicsResources>::make());
+        auto initialized = (*copy.graphics_)->pipelines.driver_cache().initialize(device(), {});
+        if (initialized.is_err())
+            return Err(DeviceSessionError { DeviceSessionStage::Device,
+                                            initialized.as_ref().unwrap_err().native,
+                                            initialized.unwrap_err().cause });
+        return Ok(rstd::move(copy));
+    }
     auto instance_owner() const -> const Instance& { return state_->instance; }
     auto instance() const -> VkInstance { return *state_->instance.inst(); }
     auto epoch() const -> rstd::uint64_t { return state_->epoch; }
