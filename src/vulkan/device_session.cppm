@@ -68,6 +68,17 @@ struct DeviceSessionOptions {
     slice<u8>            pipeline_cache_data {};
 };
 
+enum class GpuMemorySource
+{
+    Driver,
+    Allocator
+};
+struct GpuMemoryUsage {
+    VkDeviceSize         usage_bytes {};
+    Option<VkDeviceSize> budget_bytes;
+    GpuMemorySource      source { GpuMemorySource::Allocator };
+};
+
 class DeviceSession {
     struct State {
         rstd::uint64_t                    epoch {};
@@ -192,6 +203,8 @@ public:
                     DeviceSessionError::from(DeviceSessionStage::Device, rejected.take().unwrap()));
             return Err(DeviceSessionError::from(DeviceSessionStage::Device, selected.unwrap_err()));
         }
+        if (state->instance.gpu().EffectiveApiVersion() >= VK_API_VERSION_1_1)
+            extensions.push({ false, "VK_EXT_memory_budget"_str });
         auto created = Device::TryCreate(state->instance,
                                          extensions.as_slice(),
                                          options.extent,
@@ -212,6 +225,17 @@ public:
     }
     auto valid() const -> bool { return bool(state_); }
     auto lost() const -> bool { return valid() && state_->device.lost(); }
+    // Driver estimates cover this process on device-local heaps. Fallback measures
+    // this session's allocator blocks, including retained capacity.
+    auto gpu_memory_usage() const -> Option<GpuMemoryUsage> {
+        if (! valid() || lost()) return None();
+        auto usage = state_->device.memory_allocator().device_local_memory_usage();
+        if (! usage) return None();
+        const auto source = usage->source == vvk::MemoryBudgetSource::Driver
+                                ? GpuMemorySource::Driver
+                                : GpuMemorySource::Allocator;
+        return Some(GpuMemoryUsage { usage->usage_bytes, usage->budget_bytes, source });
+    }
     // Pass only results observed from operations on this logical device.
     auto observe_result(VkResult result) const -> VkResult {
         return valid() ? state_->device.observe_result(result) : result;
