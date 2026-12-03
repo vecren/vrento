@@ -96,9 +96,37 @@ struct Backend {
         -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<vk::VulkanPass>>>,
                   vk::GraphExecutionError>;
 };
+struct ScopeCalls {
+    unsigned count {};
+    bool     pending {};
+};
+struct CountingScopes {
+    rstd::sync::Arc<ScopeCalls> calls;
+    vk::GraphicsScopeCache      cache;
+    auto Prepare(const rg::GraphicsDescription& description, const vk::GraphPrepareContext& context)
+        -> Result<vk::Preparation<rstd::sync::Arc<dyn<vk::PreparedGraphicsScope>>>,
+                  vk::GraphExecutionError> {
+        ++calls->count;
+        if (calls->pending) {
+            calls->pending = false;
+            return Ok(vk::PendingPreparation {});
+        }
+        return cache.Prepare(description, context);
+    }
+};
 } // namespace vrento_test::graph_vulkan
 namespace rstd
 {
+
+template<>
+struct Impl<vk::GraphicsScopeBackend, vrento_test::graph_vulkan::CountingScopes>
+    : ImplBase<vrento_test::graph_vulkan::CountingScopes> {
+    auto Prepare(const rg::GraphicsDescription& description, const vk::GraphPrepareContext& context)
+        -> Result<vk::Preparation<sync::Arc<dyn<vk::PreparedGraphicsScope>>>,
+                  vk::GraphExecutionError> {
+        return self().Prepare(description, context);
+    }
+};
 
 template<>
 struct Impl<vk::VulkanPassBackend, vrento_test::graph_vulkan::SurfaceClearBackend>
@@ -1104,6 +1132,96 @@ TEST(GraphVulkan, MergedScopes) {
     }
     rstd_assert(assets->pipelines.stats().creations == u64(1));
     rstd_assert(session.validation_errors() == 0);
+}
+TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
+    using rstd::sync::Arc;
+    auto         session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto         queue   = vk::TextureContext::create(session).unwrap();
+    vk::Renderer renderer(session);
+    vk::register_graphics_factories(renderer).unwrap();
+    vk::register_texture_factories(renderer).unwrap();
+    constexpr rg::GraphSerial scope = 78;
+    constexpr rg::ResourceId  input_id { 1, scope }, output_id { 2, scope };
+    auto                      compile = [&](bool load) {
+        vrento::fg::FrameGraphBuilder builder(scope);
+        auto target = builder.create_resource({ .id = input_id, .storage = 1 }).unwrap();
+        auto output = builder.create_resource({ .id = output_id, .storage = 2 }).unwrap();
+        auto base   = vrento::pass::ContentRef::bind(builder, target).unwrap();
+        auto first =
+            vk::declare_graphics_clear(builder, { 45 }, base, { 1.f, 0.f, 0.f, 1.f }).unwrap();
+        auto id     = builder.add_pass({ 7 }).unwrap();
+        auto second =
+            vrento::pass::ContentRef::write(builder, id, first.output, load, load).unwrap();
+        vk::GraphicsClearDesc desc;
+        desc.resources.attachments.color = Some(vk::GraphicsAttachment {
+            .target   = second.clone(),
+            .previous = load ? Some(first.output.clone()) : None(),
+            .load     = load ? vk::AttachmentLoad::Load : vk::AttachmentLoad::Clear,
+            .clear    = { 0.f, 1.f, 0.f, 1.f } });
+        auto next = vk::declare_input(builder, id, rstd::move(desc)).unwrap();
+        auto copy = vk::declare_texture_copy(builder, { 103 }, second.version(), output).unwrap();
+        builder.export_resource(copy.output).unwrap();
+        Vec<vk::PassInput> descriptions;
+        descriptions.push(rstd::move(copy.description));
+        descriptions.push(rstd::move(next));
+        descriptions.push(rstd::move(first.description));
+        renderer.compile(rstd::move(builder).finish().unwrap(), rstd::move(descriptions)).unwrap();
+        return renderer.compiled().unwrap();
+    };
+    auto render = [&](const vk::CompiledGraph& graph,
+                      unsigned                 size,
+                      bool                     merge,
+                      bool                     pending,
+                      bool                     green) {
+        tex::TextureDesc desc;
+        desc.extent = { size, size };
+        desc.usage  = tex::Usage::ColorAttachment | tex::Usage::TransferSource |
+                      tex::Usage::TransferDestination;
+        auto source = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+        auto target = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+        vrento_test::BindingSources bindings;
+        bindings.add(input_id, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(source)));
+        bindings.add(output_id, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(target)));
+        auto calls = Arc<ScopeCalls>::make(ScopeCalls { .pending = pending });
+        auto work  = queue.Begin().unwrap();
+        auto preparing =
+            graph
+                .prepare_frame(
+                    bindings.for_layout(graph.description().binding_layout()),
+                    {},
+                    Box<dyn<vk::GraphicsScopeBackend>>::make(CountingScopes { calls.clone() }),
+                    merge,
+                    &work)
+                .unwrap();
+        EXPECT_EQ(calls->count, 0u);
+        if (pending) EXPECT_EQ(preparing.advance().unwrap(), vk::FrameProgress::Pending);
+        ASSERT_EQ(preparing.advance().unwrap(), vk::FrameProgress::Ready);
+        auto     program         = preparing.program().unwrap();
+        unsigned expected_scopes = merge && ! green ? 1 : 2;
+        EXPECT_EQ(program.scope_count(), usize(expected_scopes));
+        EXPECT_EQ(calls->count, expected_scopes + unsigned(pending));
+        if (expected_scopes == 1)
+            EXPECT_EQ(program.record_batch(usize(), work).unwrap_err().stage,
+                      vk::GraphExecutionStage::Unsupported);
+        program.record(work).unwrap();
+        queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
+        auto pixels = vrento_test::texture_vulkan::read(queue, target, 0, 0);
+        ASSERT_EQ(pixels.len(), usize(size * size * 4));
+        for (usize i {}; i < pixels.len(); ++i) {
+            auto channel = i.to_primitive() % 4;
+            EXPECT_EQ(pixels[i], u8(channel == unsigned(green) || channel == 3 ? 255 : 0));
+        }
+    };
+    auto stable = compile(true);
+    render(stable, 4, true, true, false);
+    render(compile(false), 4, true, false, true);
+    render(stable, 8, true, false, false);
+    render(stable, 4, false, false, false);
+    auto execution = renderer.statistics().execution;
+    EXPECT_EQ(execution.frame_preparations, 4u);
+    EXPECT_EQ(execution.native_instantiations, 12u);
+    EXPECT_EQ(execution.native_records, 12u);
+    EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(GraphVulkan, DescriptorSnapshot) {
     auto session = vk::DeviceSession::create({ .validation = true }).unwrap();

@@ -143,24 +143,24 @@ class CompiledGraph {
         Arc<dyn<PassFactory>> factory;
     };
     struct Data {
-        VulkanPassSet                         graph;
-        DeviceSession                         session;
-        GraphInput                            input;
-        Vec<Entry>                            entries;
-        Option<Arc<GraphicsCompileResources>> resources;
-        Arc<ExecutionCounters>                execution;
-        Arc<PassBindingOwner>                 identity { Arc<PassBindingOwner>::make() };
-        Arc<Vec<usize>>                       routes;
+        VulkanPassSet                                graph;
+        DeviceSession                                session;
+        GraphInput                                   input;
+        Vec<Entry>                                   entries;
+        Option<Arc<GraphicsCompileResources>>        resources;
+        Arc<ExecutionCounters>                       execution;
+        Arc<PassBindingOwner>                        identity { Arc<PassBindingOwner>::make() };
+        Arc<PreparedGraphProgram::CompiledExecution> dispatch;
         Data(VulkanPassSet set, DeviceSession device, GraphInput values, Vec<Entry> passes,
              Option<Arc<GraphicsCompileResources>> context, Arc<ExecutionCounters> counters,
-             Vec<usize> dispatch)
+             Vec<usize> routes)
             : graph(rstd::move(set)),
               session(rstd::move(device)),
               input(rstd::move(values)),
               entries(rstd::move(passes)),
               resources(rstd::move(context)),
               execution(rstd::move(counters)),
-              routes(Arc<Vec<usize>>::make(rstd::move(dispatch))) {}
+              dispatch(PreparedGraphProgram::compile_execution(graph, rstd::move(routes))) {}
     };
     Arc<Data> data_;
     explicit CompiledGraph(Arc<Data> data): data_(rstd::move(data)) {}
@@ -197,7 +197,7 @@ public:
         auto slot = data_->graph.frame_graph().pass_slot(id);
         if (slot == fg::invalid_index) return None();
         return Some(ref<PassInput>::from_raw_parts(
-            &data_->input.descriptions()[(*data_->routes)[usize(slot)]]));
+            &data_->input.descriptions()[data_->dispatch->routes[usize(slot)]]));
     }
     auto input() const -> const GraphInput& { return data_->input; }
     auto descriptions() const -> slice<PassInput> { return data_->input.descriptions(); }
@@ -208,7 +208,7 @@ public:
         auto slot = data_->graph.frame_graph().pass_slot(id);
         if (slot == fg::invalid_index)
             return Err(GraphExecutionError { GraphExecutionStage::Schema, id });
-        auto        index = (*data_->routes)[usize(slot)];
+        auto        index = data_->dispatch->routes[usize(slot)];
         const auto& entry = data_->entries[index];
         if (entry.revision != revision ||
             ! try_vulkan_pass<T>(entry.native.as_ptr().as_ptr().as_ref()))
@@ -265,12 +265,6 @@ struct NativeFrameBackend {
     Arc<CompiledGraph::Data>       owner;
     Vec<Option<PassFrameBinding>>  inputs;
     Box<dyn<GraphicsScopeBackend>> scopes;
-    auto                           resolve_passes(const VulkanPassSet& graph, slice<GraphIndex>)
-        -> Result<Arc<Vec<usize>>, GraphExecutionError> {
-        if (! graph.same_set(owner->graph))
-            return Err(GraphExecutionError { GraphExecutionStage::Schema });
-        return Ok(owner->routes.clone());
-    }
     auto prepare_scope(const GraphicsDescription& description, const GraphPrepareContext& context)
         -> Result<vrento::vulkan::Preparation<Arc<dyn<PreparedGraphicsScope>>>,
                   GraphExecutionError> {
@@ -320,7 +314,7 @@ public:
                                       {},
                                       {},
                                       GraphExecutionCause::Reason(GraphFailure::InvalidState) });
-        auto result = program_.continue_prepare(backend_);
+        auto result = program_.advance<true>(backend_);
         if (result.is_err())
             failure_ = Some(GraphExecutionErrorSnapshot::capture(result.as_ref().unwrap_err()));
         return result;
@@ -364,8 +358,12 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
             return Err(GraphExecutionError { GraphExecutionStage::Schema, input.id_ });
         slots[input.slot_] = Some(input.clone());
     }
-    auto started = PreparedGraphProgram::begin_prepare(
-        data_->session, data_->graph, rstd::move(bindings), merge_scopes, work);
+    auto started = PreparedGraphProgram::begin_preparation(data_->session,
+                                                           data_->graph,
+                                                           rstd::move(bindings),
+                                                           merge_scopes,
+                                                           work,
+                                                           Some(data_->dispatch.clone()));
     if (started.is_err()) return Err(started.unwrap_err());
     return Ok(GraphPreparation(
         started.unwrap(),

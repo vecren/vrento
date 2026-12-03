@@ -827,10 +827,57 @@ inline auto merge_graphics(const PassExecutionInfo& previous, const PassExecutio
     return true;
 }
 class PreparedGraphProgram {
+    struct ScopeGroup {
+        usize               first, last;
+        GraphicsDescription description;
+    };
+    struct CompiledExecution {
+        Vec<usize> routes;
+        // Only merged groups need an override of the declared graphics description.
+        Vec<ScopeGroup> groups;
+    };
+    friend class CompiledGraph;
+    friend class GraphPreparation;
+
+    static auto group_end(slice<PassExecutionInfo> passes, slice<GraphIndex> order, usize first)
+        -> usize {
+        auto last = first;
+        while (last + usize(1) < order.len() &&
+               merge_graphics(passes[usize(order[last])], passes[usize(order[last + usize(1)])]))
+            ++last;
+        return last;
+    }
+    static auto group_description(const GraphicsDescription& first, const GraphicsDescription& last)
+        -> GraphicsDescription {
+        auto description = GraphicsDescription(first);
+        if (description.color) description.color->store = last.color->store;
+        if (description.depth) description.depth->store = last.depth->store;
+        if (description.resolve) description.resolve->store = last.resolve->store;
+        return description;
+    }
+    static auto compile_execution(const VulkanPassSet& graph, Vec<usize> routes)
+        -> rstd::sync::Arc<CompiledExecution> {
+        auto            passes = graph.passes();
+        auto            order  = graph.frame_graph().inspect().order.as_slice();
+        Vec<ScopeGroup> groups;
+        for (usize first {}; first < order.len();) {
+            const auto& pass = passes[usize(order[first])];
+            auto        last = pass.graphics ? group_end(passes, order, first) : first;
+            if (last != first)
+                groups.push(
+                    { first,
+                      last,
+                      group_description(*pass.graphics, *passes[usize(order[last])].graphics) });
+            first = last + usize(1);
+        }
+        return rstd::sync::Arc<CompiledExecution>::make(
+            CompiledExecution { rstd::move(routes), rstd::move(groups) });
+    }
     struct Data {
         DeviceSession                                            session;
         VulkanPassSet                                            graph;
         const GraphExecutionPlan&                                plan;
+        Option<rstd::sync::Arc<CompiledExecution>>               execution;
         Option<rstd::sync::Arc<Vec<usize>>>                      routes;
         GraphBindings                                            bindings;
         Vec<rstd::sync::Arc<dyn<VulkanPass>>>                    passes;
@@ -838,7 +885,7 @@ class PreparedGraphProgram {
         Vec<usize>                                               ends;
         usize                                                    scope_count {};
         bool                                                     merge_scopes {}, group_ready {};
-        usize                                                    group_end {};
+        usize                                                    group_end {}, next_group {};
         Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>      group_scope;
         Option<graph_texture::SubmissionReceipt>                 receipt;
         Data(DeviceSession device, VulkanPassSet description, GraphBindings resources)
@@ -849,27 +896,25 @@ class PreparedGraphProgram {
     };
     rstd::sync::Arc<Data> data_;
     explicit PreparedGraphProgram(rstd::sync::Arc<Data> data): data_(rstd::move(data)) {}
-
-public:
-    PreparedGraphProgram(const PreparedGraphProgram& other): data_(other.data_.clone()) {}
-    PreparedGraphProgram(PreparedGraphProgram&&)                           = default;
-    auto        operator=(PreparedGraphProgram&&) -> PreparedGraphProgram& = default;
-    static auto begin_prepare(DeviceSession session, VulkanPassSet graph, GraphBindings bindings,
-                              bool merge_scopes = true, graph_texture::Submission* work = nullptr)
+    static auto begin_preparation(DeviceSession session, VulkanPassSet graph,
+                                  GraphBindings bindings, bool merge_scopes,
+                                  graph_texture::Submission*                 work,
+                                  Option<rstd::sync::Arc<CompiledExecution>> execution)
         -> Result<PreparedGraphProgram, GraphExecutionError> {
         if (! bindings.matches(graph.binding_layout()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
         auto frozen = rstd::move(bindings).freeze(session, graph.resources(), work);
         if (frozen.is_err()) return Err(frozen.unwrap_err());
-        auto data = rstd::sync::Arc<Data>::make(rstd::move(session),
-                                                rstd::move(graph),
-                                                rstd::move(frozen).unwrap());
+        auto data = rstd::sync::Arc<Data>::make(
+            rstd::move(session), rstd::move(graph), rstd::move(frozen).unwrap());
         if (work) data->receipt = Some(work->receipt());
         data->merge_scopes = merge_scopes;
+        data->execution    = rstd::move(execution);
         return Ok(PreparedGraphProgram(rstd::move(data)));
     }
-    template<typename Backends>
-    auto continue_prepare(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
+
+    template<bool Compiled, typename Backends>
+    auto advance(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
         auto& data = *data_;
         if (data.session.lost())
             return Err(GraphExecutionError { GraphExecutionStage::Device,
@@ -879,38 +924,63 @@ public:
         if (data.receipt &&
             (data.receipt->cancelled() || data.receipt->submitted() || data.receipt->uncertain()))
             return Err(GraphExecutionError { GraphExecutionStage::Prepare });
-        if (! data.routes) {
-            auto routes = backends.resolve_passes(data.graph, data.plan.order.as_slice());
-            if (routes.is_err()) return Err(routes.unwrap_err());
-            if ((**routes).len() != data.graph.passes().len())
-                return Err(GraphExecutionError { GraphExecutionStage::Schema });
-            data.routes = Some(routes.unwrap());
+        auto passes = data.graph.passes();
+        auto order  = data.plan.order.as_slice();
+        if constexpr (! Compiled) {
+            if (! data.routes) {
+                auto routes = backends.resolve_passes(data.graph, order);
+                if (routes.is_err()) return Err(routes.unwrap_err());
+                if ((**routes).len() != passes.len())
+                    return Err(GraphExecutionError { GraphExecutionStage::Schema });
+                data.routes = Some(routes.unwrap());
+            }
         }
+        const auto& routes = [&]() -> const Vec<usize>& {
+            if constexpr (Compiled)
+                return (*data.execution)->routes;
+            else
+                return **data.routes;
+        }();
         GraphPrepareContext context { data.session, data.bindings };
-        while (data.passes.len() < data.plan.order.len()) {
+        while (data.passes.len() < order.len()) {
             auto        position = data.passes.len();
-            const auto& pass     = data.graph.passes()[usize(data.plan.order[position])];
+            auto        slot     = usize(order[position]);
+            const auto& pass     = passes[slot];
             if (! data.group_ready) {
-                usize last = position;
-                while (data.merge_scopes && last + usize(1) < data.plan.order.len() &&
-                       merge_graphics(data.graph.passes()[usize(data.plan.order[last])],
-                                      data.graph.passes()[usize(data.plan.order[last + usize(1)])]))
-                    ++last;
+                usize last       = position;
                 data.group_scope = None();
                 context.scope    = None();
                 if (pass.graphics) {
-                    auto        description = GraphicsDescription(*pass.graphics);
-                    const auto& final = *data.graph.passes()[usize(data.plan.order[last])].graphics;
-                    if (description.color) description.color->store = final.color->store;
-                    if (description.depth) description.depth->store = final.depth->store;
-                    if (description.resolve) description.resolve->store = final.resolve->store;
-                    auto scope = backends.prepare_scope(description, context);
+                    const auto*                 description = &*pass.graphics;
+                    Option<GraphicsDescription> merged;
+                    if (data.merge_scopes) {
+                        if constexpr (Compiled) {
+                            const auto& groups = (*data.execution)->groups;
+                            if (data.next_group < groups.len() &&
+                                groups[data.next_group].first == position) {
+                                const auto& group = groups[data.next_group];
+                                last              = group.last;
+                                description       = &group.description;
+                            }
+                        } else {
+                            last = group_end(passes, order, position);
+                            if (last != position) {
+                                merged      = Some(group_description(
+                                    *description, *passes[usize(order[last])].graphics));
+                                description = &*merged;
+                            }
+                        }
+                    }
+                    auto scope = backends.prepare_scope(*description, context);
                     if (scope.is_err()) {
                         auto error = scope.unwrap_err();
                         error.pass = pass.id;
                         return Err(rstd::move(error));
                     }
                     if (! scope->ready()) return Ok(FrameProgress::Pending);
+                    if constexpr (Compiled) {
+                        if (last != position) ++data.next_group;
+                    }
                     data.group_scope = Some(scope->take_ready());
                     ++data.scope_count;
                 }
@@ -918,8 +988,7 @@ public:
                 data.group_ready = true;
             }
             context.scope = data.group_scope.clone();
-            auto prepared = backends.prepare_at(
-                (**data.routes)[usize(data.plan.order[position])], pass, context);
+            auto prepared = backends.prepare_at(routes[slot], pass, context);
             if (prepared.is_err()) {
                 auto error = prepared.unwrap_err();
                 error.pass = pass.id;
@@ -935,6 +1004,25 @@ public:
             }
         }
         return Ok(FrameProgress::Ready);
+    }
+
+public:
+    PreparedGraphProgram(const PreparedGraphProgram& other): data_(other.data_.clone()) {}
+    PreparedGraphProgram(PreparedGraphProgram&&)                           = default;
+    auto        operator=(PreparedGraphProgram&&) -> PreparedGraphProgram& = default;
+    static auto begin_prepare(DeviceSession session, VulkanPassSet graph, GraphBindings bindings,
+                              bool merge_scopes = true, graph_texture::Submission* work = nullptr)
+        -> Result<PreparedGraphProgram, GraphExecutionError> {
+        return begin_preparation(rstd::move(session),
+                                 rstd::move(graph),
+                                 rstd::move(bindings),
+                                 merge_scopes,
+                                 work,
+                                 None());
+    }
+    template<typename Backends>
+    auto continue_prepare(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
+        return data_->execution ? advance<true>(backends) : advance<false>(backends);
     }
     static auto prepare(DeviceSession session, VulkanPassSet graph, GraphBindings bindings,
                         VulkanPassBackends& backends, bool merge_scopes = true,
