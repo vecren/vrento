@@ -194,6 +194,14 @@ public:
             return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Device,
                                                  .message = "pipeline preparation device"_Str });
         if (worker_) {
+            auto& graphics = session_.graphics_resources();
+            auto ready = graphics.pipelines.FindReadyRecipe(session_.device(), recipe, signature, graphics.passes);
+            if (ready.is_err())
+                return Ok(PipelinePrepareResult { PipelineReadiness::Failed, None(), Some(ready.unwrap_err()) });
+            if (*ready) {
+                worker_->advance();
+                return Ok(PipelinePrepareResult { PipelineReadiness::Ready, ready.unwrap() });
+            }
             auto request = worker_->request(recipe, signature, 0, retry);
             if (request.is_err()) return Err(rstd::move(request).unwrap_err());
             auto work = request.unwrap();

@@ -357,6 +357,40 @@ TEST(FrameGraph, Serialization) {
     rstd_assert(encode_frame_graph(original, { .encoded_bytes = 1 }).unwrap_err().kind ==
                 ErrorKind::Limit);
 }
+TEST(FrameGraph, SameDescriptionIncludesGraphLocalOrderAndResourceUses) {
+    FrameGraphBuilder graph(11);
+    auto buffer =
+        graph.import_resource({ .id = { 1, 1 }, .kind = ResourceKind::Buffer, .bytes = 64 })
+            .unwrap();
+    auto image = graph.import_resource(texture(2)).unwrap();
+    auto first = graph.add_pass({ 3 }).unwrap();
+    auto last  = graph.add_pass({ 4 }).unwrap();
+    graph.read(first, buffer, Some(ResourceRange{ .size = 32 })).unwrap();
+    graph.read(first, image).unwrap();
+    auto output = graph.write(last, image).unwrap();
+    graph.export_resource(output).unwrap();
+    auto original = rstd::move(graph).finish().unwrap();
+    auto mirror   = FrameGraph::create(original.clone_data()).unwrap();
+    EXPECT_TRUE(original.same_description(original));
+    EXPECT_TRUE(original.same_description(mirror));
+    EXPECT_TRUE(mirror.same_description(original));
+
+    auto differs = [&](auto edit) {
+        auto data = original.clone_data();
+        edit(data);
+        auto changed = FrameGraph::create(rstd::move(data)).unwrap();
+        EXPECT_FALSE(original.same_description(changed));
+    };
+    differs([](auto& data) { ++data.scope; });
+    differs([](auto& data) { data.resources[usize()].name = String::make("vertices"_str); });
+    differs([](auto& data) { ++data.passes[usize()].uses[usize()].range.offset; });
+    differs([](auto& data) {
+        auto& uses = data.passes[usize()].uses;
+        rstd::mem::swap(uses[usize()], uses[usize(1)]);
+    });
+    differs([](auto& data) { data.dependencies.push({ { 3 }, { 4 } }); });
+    differs([](auto& data) { data.exports.clear(); });
+}
 TEST(FrameGraph, ExplicitAliasesRequireOrder) {
     FrameGraphBuilder graph(1);
     auto              first_description = texture(1);

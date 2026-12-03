@@ -82,7 +82,7 @@ export namespace vrento::fg
 {
 inline auto encode_frame_graph(const FrameGraph& graph, Limits limits = {})
     -> Result<Vec<rstd::uint8_t>, Error> {
-    auto checked = graph.compile(limits);
+    auto checked = graph.check_limits(limits);
     if (checked.is_err()) return Err(checked.unwrap_err());
     FrameGraphEncoder out(limits.encoded_bytes);
     out.integer(0x47465256, 4);

@@ -248,7 +248,8 @@ TEST(VulkanRenderer, ReusesImmutableDescriptionsAndKeepsPreviousOnFailure) {
     };
     renderer.compile(graph, descriptions()).unwrap();
     for (unsigned frame {}; frame < 3; ++frame) {
-        renderer.compile(graph, descriptions()).unwrap();
+        auto rebuilt = fg::FrameGraph::create(graph.clone_data()).unwrap();
+        renderer.compile(rstd::move(rebuilt), descriptions()).unwrap();
         Vec<vk::PassFrameBinding> inputs;
         inputs.push(
             renderer.compiled()->frame<Native>(vk::PassId { 1 }, 1, unsigned(frame)).unwrap());

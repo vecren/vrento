@@ -145,6 +145,13 @@ class FrameGraph {
                                             rstd::move(lookup))) {}
     static auto analyze(const FrameGraphData& data, const Lookup& lookup, Limits limits,
                         bool authored) -> Result<FrameGraphPlan, Error>;
+    template<class T, class Equal>
+    static bool same_entries(slice<T> left, slice<T> right, Equal equal) {
+        if (left.len() != right.len()) return false;
+        for (usize i {}; i < left.len(); ++i)
+            if (! equal(left[i], right[i])) return false;
+        return true;
+    }
     static auto finish(FrameGraphData data, Lookup lookup, Limits limits, bool authored,
                        AnalysisStatistics* statistics) -> Result<FrameGraph, Error> {
         if (statistics) ++statistics->attempts;
@@ -212,6 +219,20 @@ public:
     auto passes() const -> slice<PassNode> { return data_->graph.passes.as_slice(); }
     auto dependencies() const -> slice<Dependency> { return data_->graph.dependencies.as_slice(); }
     auto exports() const -> slice<ResourceVersion> { return data_->graph.exports.as_slice(); }
+    // Order is part of the description: compiled passes and bindings use graph-local indices.
+    bool same_description(const FrameGraph& other) const {
+        if (rstd::sync::Arc<Data>::ptr_eq(data_, other.data_)) return true;
+        auto equal = [](const auto& a, const auto& b) { return a == b; };
+        auto same_pass = [&](const PassNode& a, const PassNode& b) {
+            return a.id == b.id && a.queue == b.queue && a.name == b.name.as_str() &&
+                   same_entries(a.uses.as_slice(), b.uses.as_slice(), equal);
+        };
+        return scope() == other.scope() && same_entries(resources(), other.resources(), equal) &&
+               same_entries(versions(), other.versions(), equal) &&
+               same_entries(passes(), other.passes(), same_pass) &&
+               same_entries(dependencies(), other.dependencies(), equal) &&
+               same_entries(exports(), other.exports(), equal);
+    }
     auto inspect() const -> const FrameGraphPlan& { return data_->plan; }
     auto clone_data() const -> FrameGraphData { return data_->graph.clone(); }
     auto check_limits(Limits limits = {}) const -> Result<empty, Error> {

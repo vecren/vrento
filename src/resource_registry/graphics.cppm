@@ -492,7 +492,15 @@ struct RenderPassResourceResult {
 };
 
 class RenderPassRegistry {
+    struct KeyMemo {
+        RenderPassResourceDesc desc;
+        RenderPassCacheKey     key;
+    };
+    Option<KeyMemo> m_last_key;
+    u64             m_key_builds{};
+
 public:
+    auto key_builds() const -> u64 { return m_key_builds; }
     auto TryEnsure(const Device& device, const RenderPassResourceDesc& desc)
         -> Result<RenderPassResourceResult, resource::ResourceError> {
         if ((desc.has_color_attachment && desc.color_load_op == VK_ATTACHMENT_LOAD_OP_LOAD &&
@@ -502,14 +510,18 @@ public:
             return Err(resource::ResourceError {
                 .kind    = resource::ResourceErrorKind::InvalidUse,
                 .message = "render pass loads undefined attachment"_Str });
-        auto key  = MakeRenderPassCacheKey(desc);
+        if (!m_last_key || m_last_key->desc != desc) {
+            m_last_key = Some(KeyMemo { desc, MakeRenderPassCacheKey(desc) });
+            ++m_key_builds;
+        }
+        const auto& key = m_last_key->key;
         auto slot = m_entries.get_mut(key);
         if (slot.is_some()) {
             ++(**slot).observed_count;
             return Ok(RenderPassResourceResult {
                 .render_pass          = (**slot).render_pass.clone(),
                 .handle               = (**slot).handle,
-                .cache_key            = rstd::move(key),
+                .cache_key            = key.clone(),
                 .cache_hit            = true,
                 .cache_observed_count = (**slot).observed_count,
             });
@@ -529,7 +541,7 @@ public:
         return Ok(RenderPassResourceResult {
             .render_pass          = rstd::move(shared),
             .handle               = handle,
-            .cache_key            = rstd::move(key),
+            .cache_key            = key.clone(),
             .cache_hit            = false,
             .cache_observed_count = u64(1),
         });
@@ -553,6 +565,8 @@ public:
     }
 
     void Reset() {
+        m_last_key = None();
+        m_key_builds = u64();
         m_entries.clear();
         m_handles.clear();
         m_next_index = u64();
@@ -839,7 +853,11 @@ struct PipelineCacheStats {
 };
 
 class PipelineRegistry {
+    struct Entry;
+    struct Recipe;
+
 public:
+    auto generation() const -> u64 { return m_generation; }
     auto driver_cache() -> DriverPipelineCache& { return m_driver; }
     auto RequestRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
                        const RenderPassResourceDesc& render_pass, RenderPassRegistry& passes,
@@ -848,13 +866,12 @@ public:
         if (! BindDevice(device))
             return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Device,
                                                  .message = "pipeline device mismatch"_Str });
-        auto found = m_recipes.get(recipe);
-        if (found.is_none() ||
-            render_pass.samples != (**found).desc.multisample.rasterizationSamples)
+        auto found = CompatibleRecipe(recipe, render_pass);
+        if (!found)
             return Err(resource::ResourceError {
                 .kind    = resource::ResourceErrorKind::MissingDefinition,
                 .message = "pipeline recipe missing or incompatible"_Str });
-        auto key    = MakePipelineVariantKey((**found).state, m_generation, render_pass);
+        auto key    = MakePipelineVariantKey(found->state, m_generation, render_pass);
         auto cached = m_entries.get(key);
         if (cached)
             return Ok(PipelineBuildRequest { Arc<PipelineBuild>::make((**cached).pipeline.clone()),
@@ -870,7 +887,7 @@ public:
                 resource::ResourceError { .message = "pipeline queue limit or device lost"_Str });
         auto pass = passes.TryEnsure(device, render_pass);
         if (pass.is_err()) return Err(rstd::move(pass).unwrap_err());
-        auto layout = (**found).layout.upgrade();
+        auto layout = found->layout.upgrade();
         if (! layout)
             return Err(
                 resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
@@ -884,7 +901,7 @@ public:
                     .source  = Some(resource::ResourceErrorSource::Native(
                         static_cast<rstd::int32_t>(initialized.unwrap_err().native))) });
         }
-        auto desc        = (**found).desc.clone();
+        auto desc        = found->desc.clone();
         desc.render_pass = render_pass;
         auto work        = Arc<PipelineBuild>::make(rstd::move(desc),
                                                     pass->render_pass.clone(),
@@ -960,15 +977,28 @@ public:
                          const RenderPassResourceDesc& render_pass, RenderPassRegistry& passes,
                          PipelineLayoutRegistry& layouts)
         -> Result<vrento::Preparation<PipelineResourceResult>, resource::ResourceError> {
-        auto found = m_recipes.get(recipe);
-        if (found.is_none() ||
-            render_pass.samples != (**found).desc.multisample.rasterizationSamples)
+        auto found = CompatibleRecipe(recipe, render_pass);
+        if (!found)
             return Err(resource::ResourceError {
                 .kind    = resource::ResourceErrorKind::MissingDefinition,
                 .message = "pipeline recipe missing or incompatible"_Str });
-        auto key = MakePipelineVariantKey((**found).state, m_generation, render_pass);
-        return EnsureDescription(
-            device, (**found).desc, render_pass, rstd::move(key), passes, layouts);
+        auto key = MakePipelineVariantKey(found->state, m_generation, render_pass);
+        return EnsureDescription(device, found->desc, render_pass, rstd::move(key), passes, layouts);
+    }
+    auto FindReadyRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
+                         const RenderPassResourceDesc& signature, RenderPassRegistry& passes)
+        -> Result<Option<PipelineResourceResult>, resource::ResourceError> {
+        if (!BindDevice(device))
+            return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::Device,
+                                                 .message = "pipeline device mismatch"_Str });
+        auto found = CompatibleRecipe(recipe, signature);
+        if (!found) return Ok(None<PipelineResourceResult>());
+        auto key = MakePipelineVariantKey(found->state, m_generation, signature);
+        auto slot = m_entries.get_mut(key);
+        if (!slot) return Ok(None<PipelineResourceResult>());
+        auto pass = passes.TryEnsure(device, signature);
+        if (!pass) return Err(pass.unwrap_err());
+        return Ok(Some(RecordHit(**slot, key, pass.unwrap())));
     }
     auto EnsureRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
                       const RenderPassResourceDesc& render_pass, RenderPassRegistry& passes,
@@ -994,6 +1024,23 @@ public:
     }
 
 private:
+    auto CompatibleRecipe(resource::PipelineRecipeHandle handle, const RenderPassResourceDesc& pass) const
+        -> const Recipe* {
+        auto recipe = m_recipes.get(handle);
+        if (!recipe || (**recipe).desc.multisample.rasterizationSamples != pass.samples) return nullptr;
+        return &**recipe;
+    }
+    auto RecordHit(Entry& slot, PipelineVariantKey key, RenderPassResourceResult pass)
+        -> PipelineResourceResult {
+        ++m_stats.hits;
+        ++slot.observed_count;
+        slot.last_used = m_collection;
+        return { .pipeline = slot.pipeline.clone(), .handle = slot.handle,
+                 .render_pass = pass.handle, .render_pass_physical = rstd::move(pass.render_pass),
+                 .cache_key = key, .render_pass_key = rstd::move(pass.cache_key), .cache_hit = true,
+                 .cache_observed_count = slot.observed_count, .render_pass_cache_hit = pass.cache_hit,
+                 .render_pass_cache_observed_count = pass.cache_observed_count };
+    }
     auto EnsureDescription(const Device& device, const PipelineResourceDesc& desc,
                            const RenderPassResourceDesc& render_pass_desc, PipelineVariantKey key,
                            RenderPassRegistry&     render_pass_cache,
@@ -1005,23 +1052,7 @@ private:
         auto render_pass = render_pass_cache.TryEnsure(device, render_pass_desc);
         if (render_pass.is_err()) return Err(rstd::move(render_pass).unwrap_err());
         auto slot = m_entries.get_mut(key);
-        if (slot.is_some()) {
-            ++m_stats.hits;
-            ++(**slot).observed_count;
-            (**slot).last_used = m_collection;
-            return Ok(PipelineResourceResult {
-                .pipeline                         = (**slot).pipeline.clone(),
-                .handle                           = (**slot).handle,
-                .render_pass                      = render_pass->handle,
-                .render_pass_physical             = render_pass->render_pass.clone(),
-                .cache_key                        = rstd::move(key),
-                .render_pass_key                  = render_pass->cache_key.clone(),
-                .cache_hit                        = true,
-                .cache_observed_count             = (**slot).observed_count,
-                .render_pass_cache_hit            = render_pass->cache_hit,
-                .render_pass_cache_observed_count = render_pass->cache_observed_count,
-            });
-        }
+        if (slot) return Ok(RecordHit(**slot, key, render_pass.unwrap()));
         auto                               pending = m_pending.get(key);
         Option<Arc<PipelineResourceEntry>> created;
         if (pending) {

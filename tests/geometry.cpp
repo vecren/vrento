@@ -106,8 +106,8 @@ TEST(Geometry, Mutations) {
     rstd_assert(layout.AttributeOffset("uv"_str).unwrap() == usize(4 * sizeof(float)));
     rstd_assert(layout.AttributeOffset("missing"_str).is_none());
     const array<float, 10> packed { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f };
-    rstd_assert(layout.AddVertex(packed.begin()));
-    rstd_assert(layout.AddVertex(packed.begin() + 5));
+    rstd_assert(layout.AddVertex(packed.as_slice().as_raw_ptr()));
+    rstd_assert(layout.AddVertex(packed.as_slice().as_raw_ptr() + 5));
     rstd_assert(layout.Data()[3] == 0.0f && layout.Data()[9] == 0.0f);
     const array<float, 4> uv { 0.25f, 0.5f, 0.75f, 1.0f };
     auto                  layout_generation = layout.DataGeneration();
@@ -196,7 +196,8 @@ TEST(Geometry, PublishedVerticesShareThenDetachWithoutChangingStreamIdentity) {
     EXPECT_EQ(vertices.CapacitySize(), usize(12));
     EXPECT_EQ(vertices.BufferView().storage_generation, layout.storage_generation);
     EXPECT_EQ(vertices.DataGeneration(), layout.data_generation + u64(1));
-    EXPECT_EQ(__builtin_memcmp(first.as_slice().as_raw_ptr(), input.begin(), sizeof(input)), 0);
+    EXPECT_EQ(__builtin_memcmp(first.as_slice().as_raw_ptr(), input.as_slice().as_raw_ptr(),
+                               sizeof(input)), 0);
     auto current = vertices.PublishContent();
     EXPECT_EQ(current.as_slice().as_raw_ptr(), reinterpret_cast<const byte*>(vertices.Data()));
     auto generation = vertices.DataGeneration();
@@ -247,7 +248,8 @@ TEST(Geometry, PublishedRewriteDiscardsOldContentsAndCompletesAfterException) {
     EXPECT_EQ(vertices.Data()[3], 0.0f);
     EXPECT_EQ(vertices.BufferView().storage_generation, identity);
     EXPECT_EQ(vertices.PublishContent().len(), usize(3 * sizeof(float)));
-    EXPECT_EQ(__builtin_memcmp(snapshot.as_slice().as_raw_ptr(), input.begin(), sizeof(input)), 0);
+    EXPECT_EQ(__builtin_memcmp(snapshot.as_slice().as_raw_ptr(), input.as_slice().as_raw_ptr(),
+                               sizeof(input)), 0);
 }
 
 TEST(Geometry, PublishedIndicesKeepCountMetadataAndOldContents) {
@@ -265,6 +267,7 @@ TEST(Geometry, PublishedIndicesKeepCountMetadataAndOldContents) {
     EXPECT_EQ(indices.Data()[1], 7u);
     EXPECT_EQ(indices.BufferView().storage_generation, identity);
     EXPECT_NE(indices.PublishContent().as_slice().as_raw_ptr(), pointer);
-    EXPECT_EQ(__builtin_memcmp(first.as_slice().as_raw_ptr(), input.begin(), sizeof(input)), 0);
+    EXPECT_EQ(__builtin_memcmp(first.as_slice().as_raw_ptr(), input.as_slice().as_raw_ptr(),
+                               sizeof(input)), 0);
 }
 } // namespace vrento_test::geometry

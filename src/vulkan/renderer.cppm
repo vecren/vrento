@@ -171,27 +171,23 @@ private:
             const auto& previous = *compiled_->data_;
             if (graph.scope() != previous.graph.scope())
                 status_.reason = CompileReason::Scope;
+            else if (! graph.same_description(previous.graph.frame_graph()))
+                status_.reason = CompileReason::Graph;
             else {
-                auto current = fg::encode_frame_graph(graph);
-                auto cached  = fg::encode_frame_graph(previous.graph.frame_graph());
-                if (current.is_err() || cached.is_err() || *current != *cached)
-                    status_.reason = CompileReason::Graph;
+                bool same = descriptions.len() == previous.input.descriptions().len();
+                for (usize i {}; same && i < descriptions.len(); ++i)
+                    same = descriptions[i].same_input(previous.input.descriptions()[i]);
+                if (! same)
+                    status_.reason = CompileReason::Description;
+                else if (! input.resources().same_bindings(previous.input.resources()) ||
+                         resources.is_some() != previous.resources.is_some() ||
+                         (resources && ! Arc<GraphicsCompileResources>::ptr_eq(
+                                           *resources, *previous.resources)))
+                    status_.reason = CompileReason::Resources;
                 else {
-                    bool same = descriptions.len() == previous.input.descriptions().len();
-                    for (usize i {}; same && i < descriptions.len(); ++i)
-                        same = descriptions[i].same_input(previous.input.descriptions()[i]);
-                    if (! same)
-                        status_.reason = CompileReason::Description;
-                    else if (! input.resources().same_bindings(previous.input.resources()) ||
-                             resources.is_some() != previous.resources.is_some() ||
-                             (resources && ! Arc<GraphicsCompileResources>::ptr_eq(
-                                               *resources, *previous.resources)))
-                        status_.reason = CompileReason::Resources;
-                    else {
-                        status_.reason = CompileReason::Reused;
-                        ++statistics_.graph_reuses;
-                        return Ok(CompileProgress::Ready);
-                    }
+                    status_.reason = CompileReason::Reused;
+                    ++statistics_.graph_reuses;
+                    return Ok(CompileProgress::Ready);
                 }
             }
         }

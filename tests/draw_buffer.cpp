@@ -55,7 +55,7 @@ TEST(DrawBuffer, Allocations) {
     auto                 request  = DrawBufferRequest {
         .render_item = { .index = u32(1), .generation = u64(2) },
         .geometry    = geometry,
-        .buffer_uses = slice<resource::BufferUseHandle>::from_raw_parts(uses.begin(), usize(2)),
+        .buffer_uses = slice<resource::BufferUseHandle>::from_raw_parts(uses.data(), usize(2)),
     };
     auto metadata = geometry.layout();
     auto prepared =
@@ -144,7 +144,7 @@ TEST(DrawBuffer, Allocations) {
         RenderBufferResolver::updateDrawBuffers(request, indexed, sink.as_mut_ref()).unwrap() ==
         DrawUpdateOutcome::NeedsReprepare);
     rstd_assert(resolver.prepareDrawBuffers(request).is_none());
-    request.buffer_uses = slice<resource::BufferUseHandle>::from_raw_parts(uses.begin(), usize(2));
+    request.buffer_uses = slice<resource::BufferUseHandle>::from_raw_parts(uses.data(), usize(2));
     geometry.vertices[usize()].capacity = usize();
     geometry.vertices[usize()].count    = usize(1);
     rstd_assert(resolver.prepareDrawBuffers(request).is_none());

@@ -52,6 +52,7 @@ struct ResourceDescription {
     Serial       spec {}, allocation_class {}, storage {};
     bool         imported {}, retained {};
     String       name;
+    friend bool operator==(const ResourceDescription&, const ResourceDescription&) = default;
     auto         clone() const -> ResourceDescription {
         return { id,      kind,     bytes,    mip_levels,  layers, aspects, spec, allocation_class,
                  storage, imported, retained, name.clone() };
@@ -63,12 +64,14 @@ struct ResourceUse {
     Access          access { Access::Read };
     ResourceRange   range;
     bool            requires_contents { true };
+    friend bool operator==(const ResourceUse&, const ResourceUse&) = default;
 };
 struct VersionNode {
     ResourceVersion         id;
     Option<PassId>          writer;
     Option<ResourceVersion> previous;
     bool                    inherits {}, same_storage {}, available { true };
+    friend bool operator==(const VersionNode&, const VersionNode&) = default;
 };
 struct PassNode {
     PassId           id;

@@ -196,6 +196,7 @@ struct RenderPassResourceDesc {
     bool          has_color_attachment { true };
     bool          has_resolve_attachment { false };
     bool          has_depth_attachment { false };
+    bool operator==(const RenderPassResourceDesc&) const = default;
 };
 
 struct PipelineResourceDesc {
@@ -751,15 +752,25 @@ inline PipelineCacheKey MakePipelineVariantKey(const PipelineCacheKey&       sta
     return key;
 }
 
-inline auto MakePipelineVariantKey(u64 state, u64 generation, const RenderPassResourceDesc& pass)
-    -> PipelineVariantKey {
-    return { state,
-             generation,
-             pass.has_color_attachment ? pass.color_format : VK_FORMAT_UNDEFINED,
+struct PipelinePassSignature {
+    VkFormat color, depth;
+    VkSampleCountFlagBits samples;
+    rstd::uint32_t attachments;
+    bool operator==(const PipelinePassSignature&) const = default;
+};
+
+inline auto MakePipelinePassSignature(const RenderPassResourceDesc& pass) -> PipelinePassSignature {
+    return { pass.has_color_attachment ? pass.color_format : VK_FORMAT_UNDEFINED,
              pass.has_depth_attachment ? pass.depth_format : VK_FORMAT_UNDEFINED,
              pass.samples,
              (pass.has_color_attachment ? 1u : 0u) | (pass.has_depth_attachment ? 2u : 0u) |
                  (pass.has_resolve_attachment ? 4u : 0u) };
+}
+
+inline auto MakePipelineVariantKey(u64 state, u64 generation, const RenderPassResourceDesc& pass)
+    -> PipelineVariantKey {
+    auto signature = MakePipelinePassSignature(pass);
+    return { state, generation, signature.color, signature.depth, signature.samples, signature.attachments };
 }
 
 inline PipelineCacheKey MakePipelineCacheKey(const PipelineResourceDesc& desc) {
