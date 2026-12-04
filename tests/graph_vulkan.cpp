@@ -1204,6 +1204,7 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
             EXPECT_EQ(program.record_batch(usize(), work).unwrap_err().stage,
                       vk::GraphExecutionStage::Unsupported);
         program.record(work).unwrap();
+        if (pending) program.record_batch(usize(2), work).unwrap();
         queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
         auto pixels = vrento_test::texture_vulkan::read(queue, target, 0, 0);
         ASSERT_EQ(pixels.len(), usize(size * size * 4));
@@ -1232,7 +1233,7 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
     auto execution = renderer.statistics().execution;
     EXPECT_EQ(execution.frame_preparations, 4u);
     EXPECT_EQ(execution.native_instantiations, 12u);
-    EXPECT_EQ(execution.native_records, 12u);
+    EXPECT_EQ(execution.native_records, 13u);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(GraphVulkan, DescriptorSnapshot) {
@@ -1640,6 +1641,97 @@ TEST(GraphVulkan, SharedImportedTexturesRequireReadOnlyGraphUses) {
                       ! writes || path == BindingPath::AlternateCandidate);
         }
     }
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+TEST(GraphVulkan, RepeatedFrozenTextureReadSurvivesCancelUntilSubmit) {
+    auto    session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto    context = vk::TextureContext::create(session).unwrap();
+    auto    texture = context.CreateTexture(tex::TextureDesc { .extent = { 1, 1 } }).unwrap();
+    auto    view    = context.CreateView(texture, {}).unwrap();
+    auto    setup   = context.Begin().unwrap();
+    Vec<u8> bytes;
+    bytes.resize(usize(4), u8());
+    setup.commands()
+        ->Upload({ .target = view, .width = 1, .height = 1, .bytes = rstd::move(bytes) })
+        .unwrap();
+    context.wait(context.Submit(rstd::move(setup)).unwrap()).unwrap();
+
+    const auto                revision = texture.content_revision();
+    const vk::PassResourceUse read { .resource = { 1, 1 } };
+    auto                      frozen    = vk::GraphTextureBinding(view).Freeze(true).unwrap();
+    auto                      cancelled = context.Begin().unwrap();
+    ASSERT_TRUE(frozen->Use(cancelled, read).is_ok());
+    ASSERT_TRUE(frozen->Use(cancelled, read).is_ok());
+    cancelled.discard();
+
+    auto                     writer = context.Begin().unwrap();
+    const tex::TextureAccess write { view,
+                                     tex::Access::TransferDestination,
+                                     tex::Stages::Transfer };
+    auto                     blocked = writer.commands()->UseTexture(write);
+    ASSERT_TRUE(blocked.is_err());
+    EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
+
+    auto retry = context.Begin().unwrap();
+    ASSERT_TRUE(frozen->Use(retry, read).is_ok());
+    ASSERT_TRUE(frozen->Use(retry, read).is_ok());
+    context.wait(context.Submit(rstd::move(retry)).unwrap()).unwrap();
+    EXPECT_EQ(texture.content_revision(), revision);
+
+    auto reused = frozen->Use(writer, read);
+    ASSERT_TRUE(reused.is_err());
+    auto error = reused.unwrap_err();
+    EXPECT_EQ(error.stage, vk::GraphExecutionStage::Access);
+    auto cause = error.texture_error();
+    ASSERT_TRUE(cause);
+    EXPECT_EQ((*cause)->kind, tex::ErrorKind::Stale);
+    EXPECT_TRUE(writer.commands()->UseTexture(write).is_ok());
+    writer.discard();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+TEST(GraphVulkan, TextureRecordingRetainsDistinctViewsAndReadLeases) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context = vk::TextureContext::create(session).unwrap();
+    auto texture =
+        context.CreateTexture(tex::TextureDesc { .extent = { 2, 2 }, .mip_levels = 2 }).unwrap();
+    auto full = context.CreateView(texture, {}).unwrap();
+    auto mip =
+        context.CreateView(texture, { tex::Dimension::D2, { tex::Aspect::Color, 1, 1, 0, 1 } })
+            .unwrap();
+    auto        first      = full.share_read().unwrap();
+    auto        second     = full.share_read().unwrap();
+    const auto& full_owner = tex::BackendAccess::ViewStorage(full);
+    const auto  owners     = full_owner.strong_count();
+    const auto  mip_owners = tex::BackendAccess::ViewStorage(mip).strong_count();
+    auto        mip_owner  = tex::BackendAccess::ViewStorage(mip).downgrade();
+    auto        work       = context.Begin().unwrap();
+
+    ASSERT_TRUE(work.commands()->UseTexture({ first }).is_ok());
+    ASSERT_TRUE(work.commands()->UseTexture({ first }).is_ok());
+    EXPECT_EQ(full_owner.strong_count(), owners + usize(1));
+    ASSERT_TRUE(work.commands()->UseTexture({ second }).is_ok());
+    EXPECT_EQ(full_owner.strong_count(), owners + usize(2));
+    ASSERT_TRUE(work.commands()->UseTexture({ mip }).is_ok());
+    ASSERT_TRUE(work.commands()->UseTexture({ mip }).is_ok());
+    EXPECT_EQ(tex::BackendAccess::ViewStorage(mip).strong_count(), mip_owners + usize(1));
+    first  = {};
+    second = {};
+    mip    = {};
+
+    auto writer = context.Begin().unwrap();
+    auto token  = context.Submit(rstd::move(work)).unwrap();
+    EXPECT_FALSE(mip_owner.expired());
+    const tex::TextureAccess write { full,
+                                     tex::Access::TransferDestination,
+                                     tex::Stages::Transfer };
+    auto                     blocked = writer.commands()->UseTexture(write);
+    ASSERT_TRUE(blocked.is_err());
+    EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
+
+    context.wait(token).unwrap();
+    EXPECT_TRUE(mip_owner.expired());
+    EXPECT_TRUE(writer.commands()->UseTexture(write).is_ok());
+    writer.discard();
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 } // namespace vrento_test::graph_vulkan

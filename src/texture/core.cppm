@@ -509,6 +509,13 @@ struct BackendAccess {
     static auto ViewStorage(const TextureViewRef& value) -> const Arc<ViewState>& {
         return value.backend_state();
     }
+    static bool SameViewAndLease(const TextureViewRef& a, const TextureViewRef& b) {
+        if (! a.state_ || ! b.state_ || ! Arc<ViewState>::ptr_eq(*a.state_, *b.state_) ||
+            a.permission_ != b.permission_ || a.version_ != b.version_)
+            return false;
+        if (! a.pin_) return ! b.pin_;
+        return b.pin_ && Arc<dyn<rstd::any::Any>>::ptr_eq(*a.pin_, *b.pin_);
+    }
     static auto Sampler(const SamplerRef& value) -> ref<dyn<rstd::any::Any>> {
         return value.backend();
     }

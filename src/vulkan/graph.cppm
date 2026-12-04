@@ -4,6 +4,7 @@ export import :vulkan.texture;
 export import :vulkan.pass.pass;
 import :resource_registry.resource_key;
 import :resource_registry.physical_bindings;
+import :vulkan.graph_probe;
 import rstd;
 
 using namespace rstd::prelude;
@@ -223,6 +224,8 @@ public:
     }
     auto freeze(const DeviceSession& session, slice<GraphBindingRequirement> resources,
                 graph_texture::Submission* work) && -> Result<GraphBindings, GraphExecutionError> {
+        auto* probe    = detail::GraphProbe::current();
+        auto  validate = detail::GraphProbe::span(probe, detail::GraphWork::ValidateBindings);
         auto entries = rstd::move(entries_);
         if (! session.valid() || session.lost())
             return Err(GraphExecutionError {
@@ -264,11 +267,16 @@ public:
             }
             physical.push(physical_key(info));
         }
+        (void)validate.finish();
+        auto classify = detail::GraphProbe::span(probe, detail::GraphWork::ClassifyAliases);
         auto written = classify_physical(resources, physical.as_slice());
+        (void)classify.finish();
         if (written.is_err()) return Err(written.unwrap_err());
+        auto freeze = detail::GraphProbe::span(probe, detail::GraphWork::FreezeBindings);
         for (usize i {}; i < entries.len(); ++i) {
             auto& entry = entries[i];
             if (! entry) continue;
+            if (probe) probe->count(detail::GraphEvent::FrozenSlots);
             const auto& version = versions[i];
             bool        read_only =
                 (resources.is_empty() || resources[usize(version.resource)].imported) &&
@@ -396,7 +404,7 @@ public:
             auto native = rstd::any::downcast_ref<NativeTexture>(
                 graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());
             auto attached =
-                attach_prepared_texture_read(work, native.unwrap()->session, reservation_->clone());
+                attach_prepared_texture_read(work, native.unwrap()->session, *reservation_);
             if (attached.is_err())
                 return Err(GraphExecutionError {
                     GraphExecutionStage::Access,
@@ -528,6 +536,32 @@ struct GraphRecordContext {
         return bound.is_some() ? (*bound)->Texture() : None<graph_texture::TextureViewRef>();
     }
 };
+struct ExecutionStatistics {
+    GraphSerial frame_preparations {}, native_instantiations {}, native_pending {},
+        native_failures {}, native_records {}, record_failures {};
+};
+class ExecutionCounters {
+    using Counter = rstd::sync::atomic::Atomic<u64>;
+    Counter     frames_, instances_, pending_, failures_, records_, record_failures_;
+    static void increment(Counter& value) {
+        value.fetch_add(u64(1), rstd::sync::atomic::Ordering::Relaxed);
+    }
+
+public:
+    void frame() { increment(frames_); }
+    void instantiate() { increment(instances_); }
+    void pending() { increment(pending_); }
+    void fail() { increment(failures_); }
+    void record() { increment(records_); }
+    void record_failed() { increment(record_failures_); }
+    auto snapshot() const -> ExecutionStatistics {
+        auto read = [](const Counter& value) {
+            return value.load(rstd::sync::atomic::Ordering::Relaxed).to_primitive();
+        };
+        return { read(frames_),   read(instances_), read(pending_),
+                 read(failures_), read(records_),   read(record_failures_) };
+    }
+};
 struct GraphicsScopeBackend {
     using Trait                  = GraphicsScopeBackend;
     static constexpr bool direct = false;
@@ -620,18 +654,32 @@ public:
     }
 };
 inline auto record_pass_access(const PassExecutionInfo& pass, const GraphBindings& bindings,
-                               graph_texture::Submission& work)
+                               graph_texture::Submission& work,
+                               Option<slice<GraphIndex>>  order = None())
     -> Result<empty, GraphExecutionError> {
-    for (unsigned writing {}; writing < 2; ++writing)
-        for (const auto& use : pass.uses) {
-            if ((use.access == GraphAccess::Write) != bool(writing)) continue;
-            auto binding = bindings.resolve(use.binding);
-            if (binding.is_none())
-                return Err(
-                    GraphExecutionError { GraphExecutionStage::Binding, pass.id, use.resource });
-            auto used = (*binding)->Use(work, use);
+    auto* probe      = detail::GraphProbe::current();
+    auto  access     = detail::GraphProbe::span(probe, detail::GraphWork::PassAccess);
+    auto  record_use = [&](const PassResourceUse& use) -> Result<empty, GraphExecutionError> {
+        if (probe) probe->count(detail::GraphEvent::PhysicalUses);
+        auto binding_use = detail::GraphProbe::span(probe, detail::GraphWork::BindingUse);
+        auto binding     = bindings.resolve(use.binding);
+        if (binding.is_none())
+            return Err(GraphExecutionError { GraphExecutionStage::Binding, pass.id, use.resource });
+        return (*binding)->Use(work, use);
+    };
+    if (order) {
+        for (auto index : *order) {
+            auto used = record_use(pass.uses[usize(index)]);
             if (used.is_err()) return Err(used.unwrap_err());
         }
+    } else {
+        for (unsigned writing {}; writing < 2; ++writing)
+            for (const auto& use : pass.uses) {
+                if ((use.access == GraphAccess::Write) != bool(writing)) continue;
+                auto used = record_use(use);
+                if (used.is_err()) return Err(used.unwrap_err());
+            }
+    }
     return Ok(empty {});
 }
 inline auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo& pass,
@@ -639,7 +687,9 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
                                  const rstd::sync::Arc<dyn<VulkanPass>>& prepared,
                                  const Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>& scope,
                                  graph_texture::Submission& work, bool enter = true,
-                                 bool leave = true, bool access = true)
+                                 bool leave = true, bool access = true,
+                                 Option<slice<GraphIndex>> access_order = None(),
+                                 const Option<rstd::sync::Arc<ExecutionCounters>>& counters = {})
     -> Result<empty, GraphExecutionError> {
     auto fail = [&](GraphExecutionError error) -> Result<empty, GraphExecutionError> {
         error.pass = pass.id;
@@ -661,7 +711,7 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
          ! (queue.flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT))))
         return fail(GraphExecutionError { GraphExecutionStage::Unsupported });
     if (access) {
-        auto accessed = record_pass_access(pass, bindings, work);
+        auto accessed = record_pass_access(pass, bindings, work, access_order);
         if (accessed.is_err()) return fail(accessed.unwrap_err());
     }
     GraphRecordContext context { session, bindings, pass, work, scope.clone() };
@@ -695,7 +745,9 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
         dispatch.vkCmdSetViewport(recording.unwrap(), 0, 1, &viewport);
         dispatch.vkCmdSetScissor(recording.unwrap(), 0, 1, &info.area);
     }
+    if (counters) (*counters)->record();
     auto recorded = prepared->Record(context);
+    if (counters && recorded.is_err()) (*counters)->record_failed();
     if (scope && (leave || recorded.is_err())) dispatch.vkCmdEndRenderPass(recording.unwrap());
     if (recorded.is_err()) return fail(recorded.unwrap_err());
     if (pass.graphics && leave) {
@@ -834,9 +886,17 @@ class PreparedGraphProgram {
         Vec<usize> routes;
         // Only merged groups need an override of the declared graphics description.
         Vec<ScopeGroup> groups;
+        Vec<usize>      use_offsets;
+        Vec<GraphIndex> use_order;
+
+        auto accesses(usize slot) const -> slice<GraphIndex> {
+            auto first = use_offsets[slot];
+            return use_order.as_slice().subslice(first, use_offsets[slot + usize(1)] - first);
+        }
     };
     friend class CompiledGraph;
     friend class GraphPreparation;
+    friend struct NativeFrameBackend;
 
     static auto group_end(slice<PassExecutionInfo> passes, slice<GraphIndex> order, usize first)
         -> usize {
@@ -869,9 +929,30 @@ class PreparedGraphProgram {
                       group_description(*pass.graphics, *passes[usize(order[last])].graphics) });
             first = last + usize(1);
         }
-        return rstd::sync::Arc<CompiledExecution>::make(
-            CompiledExecution { rstd::move(routes), rstd::move(groups) });
+        CompiledExecution execution { rstd::move(routes), rstd::move(groups) };
+        execution.use_offsets.reserve(passes.len() + usize(1));
+        execution.use_order.reserve(usize(graph.frame_graph().inspect().use_count));
+        for (const auto& pass : passes) {
+            execution.use_offsets.push(execution.use_order.len());
+            for (unsigned writing {}; writing < 2; ++writing)
+                for (usize i {}; i < pass.uses.len(); ++i)
+                    if ((pass.uses[i].access == GraphAccess::Write) == bool(writing))
+                        execution.use_order.push(GraphIndex(i.to_primitive()));
+        }
+        execution.use_offsets.push(execution.use_order.len());
+        return rstd::sync::Arc<CompiledExecution>::make(rstd::move(execution));
     }
+    struct PreparedGroup {
+        usize                                               last;
+        Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>> scope;
+    };
+    struct PreparedPass {
+        Option<rstd::sync::Arc<dyn<VulkanPass>>> input;
+        rstd::sync::Arc<dyn<VulkanPass>>         commands;
+        explicit PreparedPass(rstd::sync::Arc<dyn<VulkanPass>>         command,
+                              Option<rstd::sync::Arc<dyn<VulkanPass>>> bound = {})
+            : input(rstd::move(bound)), commands(rstd::move(command)) {}
+    };
     struct Data {
         DeviceSession                                            session;
         VulkanPassSet                                            graph;
@@ -879,19 +960,37 @@ class PreparedGraphProgram {
         Option<rstd::sync::Arc<CompiledExecution>>               execution;
         Option<rstd::sync::Arc<Vec<usize>>>                      routes;
         GraphBindings                                            bindings;
-        Vec<rstd::sync::Arc<dyn<VulkanPass>>>                    passes;
-        Vec<Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>> scopes;
-        Vec<usize>                                               ends;
+        Option<rstd::sync::Arc<dyn<rstd::any::Any>>>             native_owner;
+        Option<rstd::sync::Arc<ExecutionCounters>>               counters;
+        Vec<PreparedPass>                                        passes;
+        Vec<PreparedGroup>                                       groups;
         usize                                                    scope_count {};
         bool                                                     merge_scopes {}, group_ready {};
-        usize                                                    group_end {}, next_group {};
-        Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>      group_scope;
+        usize                                                    next_group {};
         Option<graph_texture::SubmissionReceipt>                 receipt;
         Data(DeviceSession device, VulkanPassSet description, GraphBindings resources)
             : session(rstd::move(device)),
               graph(rstd::move(description)),
               plan(graph.frame_graph().inspect()),
               bindings(rstd::move(resources)) {}
+
+        auto access_order(usize slot) const -> Option<slice<GraphIndex>> {
+            return execution ? Some((*execution)->accesses(slot)) : None();
+        }
+        auto singleton_group(usize position) const -> const PreparedGroup* {
+            if (groups.len() == passes.len()) return &groups[position];
+            usize first {}, end = groups.len();
+            while (first < end) {
+                auto middle = first + (end - first) / usize(2);
+                if (groups[middle].last < position)
+                    first = middle + usize(1);
+                else
+                    end = middle;
+            }
+            if (first == groups.len() || groups[first].last != position) return nullptr;
+            auto start = first == usize() ? usize() : groups[first - usize(1)].last + usize(1);
+            return start == position ? &groups[first] : nullptr;
+        }
     };
     rstd::sync::Arc<Data> data_;
     explicit PreparedGraphProgram(rstd::sync::Arc<Data> data): data_(rstd::move(data)) {}
@@ -906,6 +1005,8 @@ class PreparedGraphProgram {
         if (frozen.is_err()) return Err(frozen.unwrap_err());
         auto data = rstd::sync::Arc<Data>::make(
             rstd::move(session), rstd::move(graph), rstd::move(frozen).unwrap());
+        data->passes.reserve(data->plan.order.len());
+        data->groups.reserve(data->plan.order.len());
         if (work) data->receipt = Some(work->receipt());
         data->merge_scopes = merge_scopes;
         data->execution    = rstd::move(execution);
@@ -915,6 +1016,7 @@ class PreparedGraphProgram {
     template<bool Compiled, typename Backends>
     auto advance(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
         auto& data = *data_;
+        auto* probe = detail::GraphProbe::current();
         if (data.session.lost())
             return Err(GraphExecutionError { GraphExecutionStage::Device,
                                              {},
@@ -947,7 +1049,7 @@ class PreparedGraphProgram {
             const auto& pass     = passes[slot];
             if (! data.group_ready) {
                 usize last       = position;
-                data.group_scope = None();
+                Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>> group_scope;
                 context.scope    = None();
                 if (pass.graphics) {
                     const auto*                 description = &*pass.graphics;
@@ -970,7 +1072,9 @@ class PreparedGraphProgram {
                             }
                         }
                     }
+                    auto prepare = detail::GraphProbe::span(probe, detail::GraphWork::PrepareScope);
                     auto scope = backends.prepare_scope(*description, context);
+                    (void)prepare.finish();
                     if (scope.is_err()) {
                         auto error = scope.unwrap_err();
                         error.pass = pass.id;
@@ -980,27 +1084,25 @@ class PreparedGraphProgram {
                     if constexpr (Compiled) {
                         if (last != position) ++data.next_group;
                     }
-                    data.group_scope = Some(scope->take_ready());
+                    group_scope = Some(scope->take_ready());
                     ++data.scope_count;
                 }
-                data.group_end   = last;
+                data.groups.push({ last, rstd::move(group_scope) });
                 data.group_ready = true;
             }
-            context.scope = data.group_scope.clone();
+            const auto& group = data.groups[data.groups.len() - usize(1)];
+            context.scope     = group.scope.clone();
+            auto prepare      = detail::GraphProbe::span(probe, detail::GraphWork::PreparePass);
             auto prepared = backends.prepare_at(routes[slot], pass, context);
+            (void)prepare.finish();
             if (prepared.is_err()) {
                 auto error = prepared.unwrap_err();
                 error.pass = pass.id;
                 return Err(rstd::move(error));
             }
             if (! prepared->ready()) return Ok(FrameProgress::Pending);
-            data.passes.push(prepared->take_ready());
-            data.scopes.push(data.group_scope.clone());
-            data.ends.push(usize(data.group_end));
-            if (position == data.group_end) {
-                data.group_ready = false;
-                data.group_scope = None();
-            }
+            data.passes.push(PreparedPass(prepared->take_ready()));
+            if (position == group.last) data.group_ready = false;
         }
         return Ok(FrameProgress::Ready);
     }
@@ -1048,19 +1150,28 @@ public:
         if (data_->receipt && ! data_->receipt->same(work.receipt()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
         if (batch >= data_->plan.batches.len() ||
-            data_->plan.batches[batch].passes.len() != usize(1) || data_->ends[batch] != batch ||
-            (batch > usize() && data_->ends[batch - usize(1)] == batch))
+            data_->plan.batches[batch].passes.len() != usize(1))
             return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
+        const auto* group = data_->singleton_group(batch);
+        if (! group) return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
         work.retain(data_.clone());
-        const auto& pass = data_->graph.passes()[usize(data_->plan.batches[batch].passes[usize()])];
+        auto        slot = usize(data_->plan.batches[batch].passes[usize()]);
+        const auto& pass = data_->graph.passes()[slot];
         return record_prepared_pass(data_->session,
                                     pass,
                                     data_->bindings,
-                                    data_->passes[batch],
-                                    data_->scopes[batch],
-                                    work);
+                                    data_->passes[batch].commands,
+                                    group->scope,
+                                    work,
+                                    true,
+                                    true,
+                                    true,
+                                    data_->access_order(slot),
+                                    data_->counters);
     }
     auto record(graph_texture::Submission& work) const -> Result<empty, GraphExecutionError> {
+        auto span =
+            detail::GraphProbe::span(detail::GraphProbe::current(), detail::GraphWork::Record);
         if (! ready()) return Err(GraphExecutionError { GraphExecutionStage::Record });
         if (data_->receipt && ! data_->receipt->same(work.receipt()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
@@ -1079,12 +1190,15 @@ public:
                 vrento::vulkan::GraphExecutionCause::Texture(recording.unwrap_err()) });
         // Hold the whole execution snapshot even if a later recorder fails.
         work.retain(data_.clone());
-        for (usize first {}; first < data_->plan.order.len();) {
-            auto last = usize(data_->ends[first]);
+        usize first {};
+        for (const auto& group : data_->groups) {
+            auto last = group.last;
             if (last > first)
                 for (usize index = first; index <= last; ++index) {
-                    const auto& pass     = data_->graph.passes()[usize(data_->plan.order[index])];
-                    auto        accessed = record_pass_access(pass, data_->bindings, work);
+                    auto        slot = usize(data_->plan.order[index]);
+                    const auto& pass = data_->graph.passes()[slot];
+                    auto        accessed =
+                        record_pass_access(pass, data_->bindings, work, data_->access_order(slot));
                     if (accessed.is_err()) {
                         auto error = accessed.unwrap_err();
                         error.pass = pass.id;
@@ -1093,16 +1207,20 @@ public:
                     }
                 }
             for (usize index = first; index <= last; ++index) {
-                const auto& pass     = data_->graph.passes()[usize(data_->plan.order[index])];
-                auto        recorded = record_prepared_pass(data_->session,
-                                                            pass,
-                                                            data_->bindings,
-                                                            data_->passes[index],
-                                                            data_->scopes[index],
-                                                            work,
-                                                            index == first,
-                                                            index == last,
-                                                            first == last);
+                auto        slot = usize(data_->plan.order[index]);
+                const auto& pass = data_->graph.passes()[slot];
+                auto        recorded =
+                    record_prepared_pass(data_->session,
+                                         pass,
+                                         data_->bindings,
+                                         data_->passes[index].commands,
+                                         group.scope,
+                                         work,
+                                         index == first,
+                                         index == last,
+                                         first == last,
+                                         first == last ? data_->access_order(slot) : None(),
+                                         data_->counters);
                 if (recorded.is_err()) return Err(recorded.unwrap_err());
             }
             first = last + usize(1);

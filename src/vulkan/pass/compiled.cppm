@@ -2,6 +2,7 @@ export module vrento:vulkan.pass.compiled;
 export import :vulkan.pass.graph_input;
 export import :vulkan.pass.resources;
 import :vulkan.pass.factory;
+import :vulkan.graph_probe;
 import rstd;
 
 using namespace rstd::prelude;
@@ -51,33 +52,6 @@ public:
     auto revision() const -> GraphSerial { return revision_; }
     auto clone() const -> PassFrameBinding {
         return { owner_.clone(), slot_, id_, revision_, pass_.clone(), binding_.clone() };
-    }
-};
-
-struct ExecutionStatistics {
-    GraphSerial frame_preparations {}, native_instantiations {}, native_pending {},
-        native_failures {}, native_records {}, record_failures {};
-};
-class ExecutionCounters {
-    using Counter = rstd::sync::atomic::Atomic<u64>;
-    Counter     frames_, instances_, pending_, failures_, records_, record_failures_;
-    static void increment(Counter& value) {
-        value.fetch_add(u64(1), rstd::sync::atomic::Ordering::Relaxed);
-    }
-
-public:
-    void frame() { increment(frames_); }
-    void instantiate() { increment(instances_); }
-    void pending() { increment(pending_); }
-    void fail() { increment(failures_); }
-    void record() { increment(records_); }
-    void record_failed() { increment(record_failures_); }
-    auto snapshot() const -> ExecutionStatistics {
-        auto read = [](const Counter& value) {
-            return value.load(rstd::sync::atomic::Ordering::Relaxed).to_primitive();
-        };
-        return { read(frames_),   read(instances_), read(pending_),
-                 read(failures_), read(records_),   read(record_failures_) };
     }
 };
 
@@ -242,28 +216,26 @@ struct RetainedNativePass {
         return result;
     }
 };
-template<typename Owner>
-inline auto prepare_native(const Arc<Owner>& owner, PassId id, Arc<dyn<VulkanPass>> selected,
-                           const GraphPrepareContext& context)
+inline auto prepare_native(ExecutionCounters& counters, PassId id,
+                           const Arc<dyn<VulkanPass>>& selected, const GraphPrepareContext& context,
+                           detail::GraphProbe* probe)
     -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
-    owner->execution->instantiate();
+    auto callback = detail::GraphProbe::span(probe, detail::GraphWork::PassCallback);
+    counters.instantiate();
     auto prepared = selected->Prepare(context);
+    (void)callback.finish();
     if (prepared.is_err()) {
         auto error = prepared.unwrap_err();
-        owner->execution->fail();
+        counters.fail();
         error.pass = id;
         return Err(rstd::move(error));
     }
-    if (! prepared->ready()) {
-        owner->execution->pending();
-        return Ok(PendingPreparation {});
-    }
-    return Ok(Arc<dyn<VulkanPass>>::make(
-        RetainedNativePass<Owner> { prepared->take_ready(), owner.clone(), rstd::move(selected) }));
+    if (! prepared->ready()) counters.pending();
+    return prepared;
 }
 struct NativeFrameBackend {
     Arc<CompiledGraph::Data>       owner;
-    Vec<Option<PassFrameBinding>>  inputs;
+    Vec<Option<Arc<dyn<VulkanPass>>>> inputs;
     Box<dyn<GraphicsScopeBackend>> scopes;
     auto prepare_scope(const GraphicsDescription& description, const GraphPrepareContext& context)
         -> Result<vrento::vulkan::Preparation<Arc<dyn<PreparedGraphicsScope>>>,
@@ -271,12 +243,18 @@ struct NativeFrameBackend {
         return scopes->Prepare(description, context);
     }
     auto prepare_at(usize slot, const PassExecutionInfo& pass, const GraphPrepareContext& context)
-        -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
+        -> Result<vrento::vulkan::Preparation<PreparedGraphProgram::PreparedPass>,
+                  GraphExecutionError> {
         if (slot >= owner->entries.len() || owner->entries[slot].id != pass.id)
             return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
         const auto& input = inputs[slot];
-        auto selected     = input ? input->binding_.clone() : owner->entries[slot].native.clone();
-        return prepare_native(owner, pass.id, rstd::move(selected), context);
+        const auto& selected = input ? *input : owner->entries[slot].native;
+        auto*       probe    = detail::GraphProbe::current();
+        auto        prepared = prepare_native(*owner->execution, pass.id, selected, context, probe);
+        if (prepared.is_err()) return Err(prepared.unwrap_err());
+        if (! prepared->ready()) return Ok(PendingPreparation {});
+        auto wrap = detail::GraphProbe::span(probe, detail::GraphWork::WrapPass);
+        return Ok(PreparedGraphProgram::PreparedPass(prepared->take_ready(), input.clone()));
     }
 };
 struct StandaloneFrameBackend {
@@ -292,8 +270,14 @@ struct StandaloneFrameBackend {
         -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
         if (pass.id != owner->description.execution().id)
             return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
-        auto selected = input ? input->binding_.clone() : owner->native.clone();
-        return prepare_native(owner, pass.id, rstd::move(selected), context);
+        const auto& selected = input ? input->binding_ : owner->native;
+        auto*       probe    = detail::GraphProbe::current();
+        auto        prepared = prepare_native(*owner->execution, pass.id, selected, context, probe);
+        if (prepared.is_err()) return Err(prepared.unwrap_err());
+        if (! prepared->ready()) return Ok(PendingPreparation {});
+        auto wrap = detail::GraphProbe::span(probe, detail::GraphWork::WrapPass);
+        return Ok(Arc<dyn<VulkanPass>>::make(RetainedNativePass<CompiledPass::Data> {
+            prepared->take_ready(), owner.clone(), selected.clone() }));
     }
 };
 class GraphPreparation {
@@ -346,7 +330,9 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
                                   texture::Submission* work) const
     -> Result<GraphPreparation, GraphExecutionError> {
     data_->execution->frame();
-    auto slots = Vec<Option<PassFrameBinding>>::with_capacity(data_->entries.len());
+    auto inputs_span =
+        detail::GraphProbe::span(detail::GraphProbe::current(), detail::GraphWork::Inputs);
+    auto slots = Vec<Option<Arc<dyn<VulkanPass>>>>::with_capacity(data_->entries.len());
     for (usize i {}; i < data_->entries.len(); ++i) slots.push(None());
     for (const auto& input : inputs) {
         if (! Arc<PassBindingOwner>::ptr_eq(input.owner_, data_->identity) ||
@@ -356,8 +342,9 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
         if (entry.id != input.id_ || entry.revision != input.revision_ ||
             ! Arc<dyn<VulkanPass>>::ptr_eq(input.pass_, entry.native) || slots[input.slot_])
             return Err(GraphExecutionError { GraphExecutionStage::Schema, input.id_ });
-        slots[input.slot_] = Some(input.clone());
+        slots[input.slot_] = Some(input.binding_.clone());
     }
+    (void)inputs_span.finish();
     auto started = PreparedGraphProgram::begin_preparation(data_->session,
                                                            data_->graph,
                                                            rstd::move(bindings),
@@ -365,14 +352,20 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
                                                            work,
                                                            Some(data_->dispatch.clone()));
     if (started.is_err()) return Err(started.unwrap_err());
+    auto program                = started.unwrap();
+    program.data_->native_owner = Some(Arc<dyn<rstd::any::Any>>::make(data_.clone()));
+    program.data_->counters     = Some(data_->execution.clone());
     return Ok(GraphPreparation(
-        started.unwrap(),
+        rstd::move(program),
         NativeFrameBackend { data_.clone(), rstd::move(slots), rstd::move(scopes) }));
 }
 auto CompiledGraph::instantiate(GraphBindings bindings, slice<PassFrameBinding> inputs,
                                 Box<dyn<GraphicsScopeBackend>> scopes, bool merge_scopes,
                                 texture::Submission* work) const
     -> Result<Preparation<PreparedGraphProgram>, GraphExecutionError> {
+    auto* probe = detail::GraphProbe::current();
+    if (probe) probe->report();
+    auto span = detail::GraphProbe::span(probe, detail::GraphWork::Instantiate);
     auto started =
         prepare_frame(rstd::move(bindings), inputs, rstd::move(scopes), merge_scopes, work);
     if (started.is_err()) return Err(started.unwrap_err());

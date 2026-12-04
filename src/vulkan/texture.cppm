@@ -2,6 +2,7 @@ export module vrento:vulkan.texture;
 export import :texture;
 export import :texture.prepare;
 export import :vulkan.device_session;
+import :vulkan.graph_probe;
 import rstd;
 
 using namespace rstd::prelude;
@@ -683,6 +684,7 @@ struct RecordingTexture {
     tex::TextureRef       texture;
     Vec<tex::AccessState> states;
     Vec<NativeAccess>     native_states;
+    Option<usize>         last_retained_view;
     bool                  written {};
 };
 struct RecordingDependency {
@@ -765,10 +767,14 @@ public:
     auto RecordAccess(tex::TextureAccess use, bool emit_barrier,
                       Option<NativeAccess> final = None(), bool handoff = false)
         -> Result<empty, tex::Error> {
+        auto* probe  = detail::GraphProbe::current();
+        auto  access = detail::GraphProbe::span(probe, detail::GraphWork::TextureAccess);
         if (submitted) return Err(tex::Error { tex::ErrorKind::Invalid });
         auto checked = tex::validate_access(use);
         if (checked.is_err()) return Err(checked.unwrap_err());
+        auto uploads_span = detail::GraphProbe::span(probe, detail::GraphWork::AccessUploads);
         auto flushed = FlushUploads();
+        (void)uploads_span.finish();
         if (flushed.is_err()) return flushed;
         auto& session = signal->session;
         if (session.lost()) return Err(tex::Error { tex::ErrorKind::Lost, VK_ERROR_DEVICE_LOST });
@@ -783,6 +789,7 @@ public:
         const auto  range  = checked.unwrap();
         usize index {};
         {
+            auto  state   = detail::GraphProbe::span(probe, detail::GraphWork::AccessState);
             auto  lock    = tex::BackendAccess::Lock(texture);
             auto& storage = *tex::BackendAccess::Storage(texture);
             if (! tex::BackendAccess::Permits(use.view, tex::writes(use.access)))
@@ -797,9 +804,11 @@ public:
             if (storage.recording && storage.recording != identity)
                 return Err(tex::Error { tex::ErrorKind::Busy });
             if (auto known = FindTextureLocked(storage, native)) {
+                if (probe) probe->count(detail::GraphEvent::RepeatedTextureUse);
                 index = *known;
             } else {
                 if (! emit_barrier) return Err(tex::Error { tex::ErrorKind::Invalid });
+                if (probe) probe->count(detail::GraphEvent::FirstTextureUse);
                 index = textures.len();
                 RecordingTexture entry { texture };
                 entry.states        = Vec<tex::AccessState>::from(storage.states.as_slice());
@@ -846,6 +855,7 @@ public:
         auto& device = session.device().handle();
         const auto image   = native_image(native);
         const auto aspects = texture_aspects(texture.description().format);
+        auto       barriers = detail::GraphProbe::span(probe, detail::GraphWork::AccessBarriers);
         for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
              ++layer) {
             for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip) {
@@ -875,7 +885,8 @@ public:
                     barrier.dstAccessMask = 0;
                 barrier.image            = image;
                 barrier.subresourceRange = { aspects, mip, 1, layer, 1 };
-                if (emit_barrier)
+                if (emit_barrier) {
+                    if (probe) probe->count(detail::GraphEvent::ImageBarrier);
                     device.Dispatch().vkCmdPipelineBarrier(
                         command,
                         acquire ? VkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
@@ -890,6 +901,7 @@ public:
                         nullptr,
                         1,
                         &barrier);
+                }
                 if (! handoff) previous = { use.access, use.stages };
                 native_previous = destination;
                 if (transfer && ! acquire) {
@@ -898,7 +910,14 @@ public:
                 }
             }
         }
-        views.push(rstd::move(use.view));
+        (void)barriers.finish();
+        if (! entry.last_retained_view ||
+            ! tex::BackendAccess::SameViewAndLease(views[*entry.last_retained_view], use.view)) {
+            if (probe) probe->count(detail::GraphEvent::RetainedView);
+            entry.last_retained_view = Some(views.len());
+            views.push(rstd::move(use.view));
+        } else if (probe)
+            probe->count(detail::GraphEvent::ReusedView);
         return Ok(empty {});
     }
     auto UseTexture(tex::TextureAccess use) -> Result<empty, tex::Error> {
@@ -1150,16 +1169,22 @@ inline auto discard_texture_contents(tex::Submission& work, const DeviceSession&
     return recording.unwrap()->DiscardContents(view);
 }
 inline auto attach_prepared_texture_read(tex::Submission& work, const DeviceSession& session,
-                                         Arc<TextureReadReservation> reservation)
+                                         const Arc<TextureReadReservation>& reservation)
     -> Result<empty, tex::Error> {
     auto recording = texture_recording(work, session);
     if (recording.is_err()) return Err(recording.unwrap_err());
     if (! reservation) return Err(tex::Error { tex::ErrorKind::Stale });
+    // The recorder owns the list; the texture lock protects reservation activity.
+    auto& attached = recording.unwrap()->prepared_reads;
+    bool  known {};
+    for (const auto& previous : attached)
+        if (Arc<TextureReadReservation>::ptr_eq(previous, reservation)) {
+            known = true;
+            break;
+        }
     auto lock = tex::BackendAccess::Lock(reservation->texture);
     if (! reservation->active) return Err(tex::Error { tex::ErrorKind::Stale });
-    for (const auto& previous : recording.unwrap()->prepared_reads)
-        if (Arc<TextureReadReservation>::ptr_eq(previous, reservation)) return Ok(empty {});
-    recording.unwrap()->prepared_reads.push(rstd::move(reservation));
+    if (! known) attached.push(reservation.clone());
     return Ok(empty {});
 }
 inline auto native_command_recording(tex::Submission& work, const DeviceSession& session)
