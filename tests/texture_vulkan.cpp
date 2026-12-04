@@ -260,6 +260,61 @@ TEST(TextureVulkan, UploadLayoutsPreserveMipAndLayerPayloads) {
     EXPECT_GT(tested_formats, usize());
     EXPECT_EQ(session.validation_errors(), 0u);
 }
+TEST(TextureVulkan, RecordingSlotsFollowTextureAcrossViewsAndResetAfterCancel) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context = vk::TextureContext::create(session).unwrap();
+    tex::TextureDesc desc;
+    desc.extent     = { 4, 4 };
+    desc.mip_levels = 2;
+    auto texture = context.CreateTexture(desc).unwrap();
+    auto full    = context.CreateView(texture, {}).unwrap();
+    auto first   = context.CreateView(texture,
+                                      { tex::Dimension::D2, { tex::Aspect::Color, 0, 1, 0, 1 } })
+                     .unwrap();
+    auto second  = context.CreateView(texture,
+                                      { tex::Dimension::D2, { tex::Aspect::Color, 1, 1, 0, 1 } })
+                     .unwrap();
+    Vec<tex::TextureViewRef> other_views;
+    for (unsigned n {}; n < 16; ++n)
+        other_views.push(context.CreateView(context.CreateTexture(desc).unwrap(), {}).unwrap());
+    auto write = [&](tex::Submission& work, const tex::TextureViewRef& view) {
+        return work.commands()->UseTexture(
+            { view, tex::Access::TransferDestination, tex::Stages::Transfer });
+    };
+    auto read_first = [&](tex::Submission& work) {
+        return work.commands()->UseTexture({ full,
+                                            tex::Access::Sampled,
+                                            tex::Stages::Fragment,
+                                            false,
+                                            Some(tex::Range(first.description().range)),
+                                            true });
+    };
+    auto cancelled = context.Begin().unwrap();
+    ASSERT_TRUE(write(cancelled, first).is_ok());
+    for (const auto& view : other_views) ASSERT_TRUE(write(cancelled, view).is_ok());
+    EXPECT_TRUE(read_first(cancelled).is_ok());
+    auto retry = context.Begin().unwrap();
+    EXPECT_EQ(write(retry, second).unwrap_err().kind, tex::ErrorKind::Busy);
+    cancelled.discard();
+    EXPECT_EQ(texture.content_revision(), 0u);
+    // The prior owner used slot zero for this texture. Give slot zero to another texture.
+    ASSERT_TRUE(write(retry, other_views[usize()]).is_ok());
+    EXPECT_EQ(vk::discard_texture_contents(retry, session, first).unwrap_err().kind,
+              tex::ErrorKind::Invalid);
+    EXPECT_EQ(read_first(retry).unwrap_err().kind, tex::ErrorKind::Invalid);
+    ASSERT_TRUE(write(retry, first).is_ok());
+    ASSERT_TRUE(write(retry, second).is_ok());
+    EXPECT_TRUE(read_first(retry).is_ok());
+    ASSERT_TRUE(vk::discard_texture_contents(retry, session, first).is_ok());
+    EXPECT_EQ(read_first(retry).unwrap_err().kind, tex::ErrorKind::Invalid);
+    EXPECT_TRUE(retry.commands()
+                    ->UseTexture({ second, tex::Access::Sampled, tex::Stages::Fragment,
+                                   false, None(), true })
+                    .is_ok());
+    context.wait(context.Submit(rstd::move(retry)).unwrap()).unwrap();
+    EXPECT_EQ(texture.content_revision(), 1u);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
 TEST(TextureVulkan, PitchedRegionUploadsPreserveOtherBlocks) {
     auto  session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto  device  = vk::TextureContext::create(session).unwrap();

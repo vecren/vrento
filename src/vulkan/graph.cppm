@@ -65,8 +65,8 @@ class GraphBindings {
         -> resource_registry::PhysicalBindingKey {
         return { info.kind == GraphResourceKind::Buffer, info.identity.resource };
     }
-    auto classify_physical(slice<GraphBindingRequirement> resources,
-                           slice<GraphBindingInfo>        infos) const
+    auto classify_physical(slice<GraphBindingRequirement>               resources,
+                           slice<resource_registry::PhysicalBindingKey> physical) const
         -> Result<Vec<bool>, GraphExecutionError> {
         const auto versions = layout_.versions();
         Vec<bool>  written;
@@ -80,7 +80,8 @@ class GraphBindings {
         if (! resources.is_empty())
             for (usize i {}; i < versions.len(); ++i) {
                 auto previous = versions[i].same_allocation;
-                if (previous != end && infos[usize(previous)].identity != infos[i].identity)
+                // Both linked slots were validated against the same device and epoch.
+                if (previous != end && physical[usize(previous)].resource != physical[i].resource)
                     return error(i);
             }
 
@@ -89,14 +90,11 @@ class GraphBindings {
             fg::Index allocation { fg::invalid_index };
         };
         Vec<Seen> seen;
-        if (! resources.is_empty()) {
-            seen.reserve(resources.len());
-            for (usize i {}; i < resources.len(); ++i) seen.push(Seen {});
-        }
-        auto check_group = [&](slice<fg::Index> members) -> Result<empty, GraphExecutionError> {
-            auto first  = members[usize()];
+        auto check_group = [&](auto begin, auto stop, auto advance,
+                               auto member_at) -> Result<empty, GraphExecutionError> {
+            auto first  = member_at(begin);
             bool writes = versions[usize(first)].written;
-            if (members.len() == usize(1)) {
+            if (advance(begin) == stop) {
                 written[usize(first)] = writes;
                 return Ok(empty {});
             }
@@ -105,7 +103,8 @@ class GraphBindings {
             bool        cross_resource = false;
             usize       conflict(first);
             const auto& base = versions[usize(first)];
-            for (auto member : members) {
+            for (auto cursor = begin; cursor != stop; cursor = advance(cursor)) {
+                auto        member  = member_at(cursor);
                 const auto& version = versions[usize(member)];
                 writes |= version.written;
                 if (resources.is_empty()) continue;
@@ -116,6 +115,7 @@ class GraphBindings {
                     conflict  = usize(member);
                 }
                 if (version.allocation == end) continue;
+                if (seen.is_empty()) seen.resize(resources.len(), Seen {});
                 auto& previous = seen[usize(version.resource)];
                 if (previous.group == first && previous.allocation != version.allocation)
                     return error(usize(member));
@@ -124,7 +124,8 @@ class GraphBindings {
             // Within one logical resource, read-only import status is constant.
             if (cross_resource && ! all_read_only && (! same_slot || base.allocation == end))
                 return error(conflict);
-            for (auto member : members) written[usize(member)] = writes;
+            for (auto cursor = begin; cursor != stop; cursor = advance(cursor))
+                written[usize(member_at(cursor))] = writes;
             return Ok(empty {});
         };
 
@@ -138,7 +139,7 @@ class GraphBindings {
                 if (! versions[i].used) continue;
                 auto index = physical_slots_[i];
                 if (! index || *index >= heads.len() ||
-                    physical_key(infos[i]) !=
+                    physical[i] !=
                         (*index < keys.len() ? keys[*index] : *unique_physical_)) {
                     indexed = false;
                     break;
@@ -147,16 +148,15 @@ class GraphBindings {
                 heads[*index] = fg::Index(i.to_primitive());
             }
             if (indexed) {
-                Vec<fg::Index> members;
                 for (auto head : heads) {
                     if (head == end) continue;
                     if (next[usize(head)] == end) {
                         written[usize(head)] = versions[usize(head)].written;
                         continue;
                     }
-                    members.clear();
-                    for (auto i = head; i != end; i = next[usize(i)]) members.push(fg::Index(i));
-                    auto checked = check_group(members.as_slice());
+                    auto checked = check_group(
+                        head, end, [&](fg::Index i) { return next[usize(i)]; },
+                        [](fg::Index i) { return i; });
                     if (checked.is_err()) return Err(checked.unwrap_err());
                 }
                 return Ok(rstd::move(written));
@@ -169,16 +169,17 @@ class GraphBindings {
             if (versions[i].used) order.push(fg::Index(i.to_primitive()));
         rstd::slice_::sort_unstable_by(
             order.as_mut_slice().as_mut_ref(), [&](fg::Index a, fg::Index b) {
-                auto left = physical_key(infos[usize(a)]), right = physical_key(infos[usize(b)]);
+                auto left = physical[usize(a)], right = physical[usize(b)];
                 return left.buffer == right.buffer ? left.resource < right.resource
                                                    : left.buffer < right.buffer;
             });
         for (usize first {}; first < order.len();) {
-            auto key  = physical_key(infos[usize(order[first])]);
+            auto key  = physical[usize(order[first])];
             auto last = first + usize(1);
-            while (last < order.len() && physical_key(infos[usize(order[last])]) == key) ++last;
-            auto checked =
-                check_group(slice<fg::Index>::from_raw_parts(&order[first], last - first));
+            while (last < order.len() && physical[usize(order[last])] == key) ++last;
+            auto checked = check_group(
+                first, last, [](usize i) { return i + usize(1); },
+                [&](usize i) { return order[i]; });
             if (checked.is_err()) return Err(checked.unwrap_err());
             first = last;
         }
@@ -230,15 +231,15 @@ public:
                 {},
                 session.lost() ? GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST)
                                : GraphExecutionCause::Reason(GraphFailure::Closed) });
-        auto                  versions = layout_.versions();
-        Vec<GraphBindingInfo> infos;
-        infos.reserve(versions.len());
+        auto                                      versions = layout_.versions();
+        Vec<resource_registry::PhysicalBindingKey> physical;
+        physical.reserve(versions.len());
         for (usize i {}; i < versions.len(); ++i) {
             const auto& version = versions[i];
             auto&       entry   = entries[i];
             if (! version.used) {
                 entry = None();
-                infos.push(GraphBindingInfo {});
+                physical.push({});
                 continue;
             }
             const auto id = version.version.resource;
@@ -261,9 +262,9 @@ public:
                     return Err(GraphExecutionError {
                         GraphExecutionStage::Binding, version.first_pass, id });
             }
-            infos.push(rstd::move(info));
+            physical.push(physical_key(info));
         }
-        auto written = classify_physical(resources, infos.as_slice());
+        auto written = classify_physical(resources, physical.as_slice());
         if (written.is_err()) return Err(written.unwrap_err());
         for (usize i {}; i < entries.len(); ++i) {
             auto& entry = entries[i];
@@ -337,9 +338,7 @@ class GraphTextureBinding {
     Option<rstd::sync::Arc<TextureReadReservation>> reservation_;
 
 public:
-    explicit GraphTextureBinding(graph_texture::TextureViewRef view)
-        : view_(rstd::move(view)),
-          revision_(view_.valid() ? view_.texture().content_revision() : 0) {}
+    explicit GraphTextureBinding(graph_texture::TextureViewRef view): view_(rstd::move(view)) {}
     auto Freeze(bool read_only) const
         -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError>;
     auto Release(graph_texture::Submission& work, rstd::uint32_t family,
@@ -1166,7 +1165,8 @@ auto GraphUploadedBufferBinding::Freeze(bool) const
 auto GraphTextureBinding::Freeze(bool read_only) const
     -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError> {
     GraphTextureBinding snapshot(view_);
-    snapshot.frozen_ = true;
+    snapshot.frozen_   = true;
+    snapshot.revision_ = view_.valid() ? view_.texture().content_revision() : 0;
     if (read_only) {
         auto native = rstd::any::downcast_ref<NativeTexture>(
             graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());

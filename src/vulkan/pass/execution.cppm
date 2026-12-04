@@ -313,6 +313,7 @@ validate_pass_execution(const PassExecutionInfo& pass, slice<GraphBindingRequire
 struct GraphBindingVersion {
     fg::ResourceVersion version;
     fg::Index           resource { fg::invalid_index }, allocation { fg::invalid_index };
+    // Only links used versions, to the first used version of this resource and allocation.
     fg::Index           same_allocation { fg::invalid_index };
     PassId              first_pass;
     bool                used {}, written {};

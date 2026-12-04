@@ -113,8 +113,10 @@ inline auto texture_format(VkFormat format) -> Result<TextureFormat, tex::Error>
     return Err(tex::Error { tex::ErrorKind::Unsupported });
 }
 struct NativeTextureStates {
-    // Access arrays use the associated StorageState lock; status queries are independent.
+    // States and the slot use the associated StorageState lock. The slot is only valid
+    // for the TextureRecording whose identity matches StorageState::recording.
     Vec<NativeAccess> states;
+    usize             recording_slot {};
     bool              uncertain {};
     bool              is_uncertain() const { return __atomic_load_n(&uncertain, __ATOMIC_ACQUIRE); }
     void              mark_uncertain() { __atomic_store_n(&uncertain, true, __ATOMIC_RELEASE); }
@@ -151,7 +153,8 @@ struct NativeSampler {
     NativeSampler(DeviceSession s, vvk::Sampler v)
         : session(rstd::move(s)), sampler(rstd::move(v)) {}
 };
-inline auto native_texture(const tex::TextureRef& texture) -> Result<VkImage, tex::Error> {
+inline auto checked_native_texture(const tex::TextureRef& texture)
+    -> Result<ref<NativeTexture>, tex::Error> {
     if (! texture.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
     auto value = rstd::any::downcast_ref<NativeTexture>(
         tex::BackendAccess::Storage(texture)->backing.deref());
@@ -159,7 +162,15 @@ inline auto native_texture(const tex::TextureRef& texture) -> Result<VkImage, te
     if ((**value).tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
     auto checked = texture.check();
     if (checked.is_err()) return Err(checked.unwrap_err());
-    return Ok((**value).borrowed ? (**value).borrowed : (**value).image.handle());
+    return Ok(*value);
+}
+inline auto native_image(const NativeTexture& texture) -> VkImage {
+    return texture.borrowed ? texture.borrowed : texture.image.handle();
+}
+inline auto native_texture(const tex::TextureRef& texture) -> Result<VkImage, tex::Error> {
+    auto native = checked_native_texture(texture);
+    if (native.is_err()) return Err(native.unwrap_err());
+    return Ok(native_image(**native));
 }
 inline auto native_view(const tex::TextureViewRef& view) -> Result<VkImageView, tex::Error> {
     if (! view.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
@@ -556,15 +567,16 @@ inline auto reserve_texture_read(const DeviceSession& session, const tex::Textur
     auto id = view.texture().identity();
     if (id.device != session.epoch() || id.epoch != session.epoch())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    auto native = native_view(view);
+    auto native = checked_native_texture(view.texture());
     if (native.is_err()) return Err(native.unwrap_err());
+    if (rstd::any::downcast_ref<NativeView>(tex::BackendAccess::View(view)).is_none())
+        return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
     auto  lock    = tex::BackendAccess::Lock(view.texture());
     auto& storage = *tex::BackendAccess::Storage(view.texture());
     if (! tex::BackendAccess::Permits(view, false))
         return Err(tex::Error { tex::ErrorKind::Invalid });
     if (storage.recording) return Err(tex::Error { tex::ErrorKind::Busy });
-    auto backing = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref()).unwrap();
-    if (backing->tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
+    if ((**native).tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
     const auto range = view.description().range;
     for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
          ++layer)
@@ -691,6 +703,12 @@ struct NativeSubmissionParticipant {
     using Funcs = TraitFuncs<&T::Commit, &T::Uncertain, &T::Cancel>;
 };
 class TextureRecording {
+    auto FindTextureLocked(const tex::StorageState& storage, const NativeTexture& native) const
+        -> Option<usize> {
+        return storage.recording == identity ? Some(usize(native.tracking->recording_slot))
+                                             : None();
+    }
+
 public:
     Arc<QueueSignal>                 signal;
     VkCommandBuffer                  command {};
@@ -759,9 +777,10 @@ public:
             return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
         if (texture.identity().epoch != session.epoch())
             return Err(tex::Error { tex::ErrorKind::Stale });
-        auto native = native_texture(texture);
-        if (native.is_err()) return Err(native.unwrap_err());
-        auto  range = checked.unwrap();
+        auto backing = checked_native_texture(texture);
+        if (backing.is_err()) return Err(backing.unwrap_err());
+        const auto& native = **backing;
+        const auto  range  = checked.unwrap();
         usize index {};
         {
             auto  lock    = tex::BackendAccess::Lock(texture);
@@ -770,26 +789,23 @@ public:
                 return Err(tex::Error { tex::writes(use.access) && storage.published_reads
                                             ? tex::ErrorKind::Busy
                                             : tex::ErrorKind::Invalid });
-            auto backing = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref()).unwrap();
-            if (backing->tracking->is_uncertain())
+            if (native.tracking->is_uncertain())
                 return Err(tex::Error { tex::ErrorKind::Closed });
             if (storage.prepared_reads &&
                 (tex::writes(use.access) || storage.prepared_native_reads))
                 return Err(tex::Error { tex::ErrorKind::Busy });
             if (storage.recording && storage.recording != identity)
                 return Err(tex::Error { tex::ErrorKind::Busy });
-            while (index < textures.len() &&
-                   textures[index].texture.identity() != texture.identity())
-                ++index;
-            if (index == textures.len()) {
+            if (auto known = FindTextureLocked(storage, native)) {
+                index = *known;
+            } else {
                 if (! emit_barrier) return Err(tex::Error { tex::ErrorKind::Invalid });
+                index = textures.len();
                 RecordingTexture entry { texture };
-                for (auto state : storage.states) entry.states.push(tex::AccessState(state));
-                auto backend =
-                    rstd::any::downcast_ref<NativeTexture>(storage.backing.deref()).unwrap();
-                for (auto state : backend->tracking->states)
-                    entry.native_states.push(NativeAccess(state));
+                entry.states        = Vec<tex::AccessState>::from(storage.states.as_slice());
+                entry.native_states = Vec<NativeAccess>::from(native.tracking->states.as_slice());
                 textures.push(rstd::move(entry));
+                native.tracking->recording_slot = index;
                 storage.recording = identity;
                 auto dependency = storage.last_use.valid() ? storage.last_use : storage.last_write;
                 if (dependency.valid())
@@ -798,14 +814,15 @@ public:
             }
         }
         auto& entry = textures[index];
+        const auto mip_levels = texture.description().mip_levels;
         if (use.require_contents)
             for (tex::Count layer = range.first_layer;
                  layer < range.first_layer + range.layer_count;
                  ++layer)
                 for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count;
                      ++mip)
-                    if (entry.states[usize(layer * texture.description().mip_levels + mip)]
-                            .access == tex::Access::Undefined)
+                    if (entry.states[usize(layer * mip_levels + mip)].access ==
+                        tex::Access::Undefined)
                         return Err(tex::Error { tex::ErrorKind::Invalid });
         auto destination =
             final.is_some() ? *final : native_access({ use.access, use.stages }, range.aspect);
@@ -814,8 +831,7 @@ public:
         for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
              ++layer)
             for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip) {
-                auto source =
-                    entry.native_states[usize(layer * texture.description().mip_levels + mip)];
+                auto source = entry.native_states[usize(layer * mip_levels + mip)];
                 if ((! emit_barrier && source.queue_family != family) ||
                     (destination.queue_family != family && source.queue_family != family) ||
                     (source.released_from != VK_QUEUE_FAMILY_IGNORED &&
@@ -828,13 +844,14 @@ public:
             }
         if (! handoff) entry.written |= tex::writes(use.access);
         auto& device = session.device().handle();
+        const auto image   = native_image(native);
+        const auto aspects = texture_aspects(texture.description().format);
         for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
              ++layer) {
             for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip) {
-                auto& previous =
-                    entry.states[usize(layer * texture.description().mip_levels + mip)];
-                auto& native_previous =
-                    entry.native_states[usize(layer * texture.description().mip_levels + mip)];
+                auto  subresource     = usize(layer * mip_levels + mip);
+                auto& previous        = entry.states[subresource];
+                auto& native_previous = entry.native_states[subresource];
                 auto source  = native_previous;
                 bool acquire = source.released_from != VK_QUEUE_FAMILY_IGNORED;
                 if (use.discard) {
@@ -856,10 +873,8 @@ public:
                 if (acquire) barrier.srcAccessMask = 0;
                 if (transfer && ! acquire && source.queue_family == family)
                     barrier.dstAccessMask = 0;
-                barrier.image            = native.unwrap();
-                barrier.subresourceRange = {
-                    texture_aspects(texture.description().format), mip, 1, layer, 1
-                };
+                barrier.image            = image;
+                barrier.subresourceRange = { aspects, mip, 1, layer, 1 };
                 if (emit_barrier)
                     device.Dispatch().vkCmdPipelineBarrier(
                         command,
@@ -890,22 +905,27 @@ public:
         return RecordAccess(rstd::move(use), true);
     }
     auto DiscardContents(const tex::TextureViewRef& view) -> Result<empty, tex::Error> {
-        if (! view.valid() || ! view.permits(true))
-            return Err(tex::Error { tex::ErrorKind::Invalid });
-        for (auto& entry : textures) {
-            if (entry.texture.identity() != view.texture().identity()) continue;
-            const auto range = view.description().range;
-            for (tex::Count layer = range.first_layer;
-                 layer < range.first_layer + range.layer_count;
-                 ++layer)
-                for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count;
-                     ++mip)
-                    entry.states[usize(layer * entry.texture.description().mip_levels + mip)] =
-                        tex::AccessState {};
-            entry.written = true;
-            return Ok(empty {});
+        if (! view.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
+        const auto& texture = view.texture();
+        Option<usize> index;
+        {
+            auto lock = tex::BackendAccess::Lock(texture);
+            const auto& storage = *tex::BackendAccess::Storage(texture);
+            if (! tex::BackendAccess::Permits(view, true))
+                return Err(tex::Error { tex::ErrorKind::Invalid });
+            auto native = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref());
+            if (native) index = FindTextureLocked(storage, **native);
         }
-        return Err(tex::Error { tex::ErrorKind::Invalid });
+        if (! index) return Err(tex::Error { tex::ErrorKind::Invalid });
+        auto&      entry = textures[*index];
+        const auto range = view.description().range;
+        const auto mip_levels = texture.description().mip_levels;
+        for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
+             ++layer)
+            for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip)
+                entry.states[usize(layer * mip_levels + mip)] = tex::AccessState {};
+        entry.written = true;
+        return Ok(empty {});
     }
     auto RecordFinalState(tex::TextureAccess use) -> Result<empty, tex::Error> {
         if (use.discard) return Err(tex::Error { tex::ErrorKind::Invalid });

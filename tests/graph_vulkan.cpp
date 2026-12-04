@@ -1213,6 +1213,18 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         }
     };
     auto stable = compile(true);
+    const auto versions = stable.description().binding_layout().versions();
+    bool unused_root {}, linked {};
+    for (const auto& version : versions) {
+        if (version.version.resource != input_id) continue;
+        unused_root |= version.version.version == 0 && ! version.used;
+        if (version.same_allocation == vrento::fg::invalid_index) continue;
+        linked = true;
+        EXPECT_TRUE(version.used);
+        EXPECT_TRUE(versions[usize(version.same_allocation)].used);
+    }
+    EXPECT_TRUE(unused_root);
+    EXPECT_TRUE(linked);
     render(stable, 4, true, true, false);
     render(compile(false), 4, true, false, true);
     render(stable, 8, true, false, false);
@@ -1837,17 +1849,21 @@ TEST(GraphBindings, FreezePassPropagatesWritesAcrossPhysicalAliases) {
     for (bool same_kind : { true, false }) {
         auto              counts = rstd::sync::Arc<Counts>::make();
         vk::GraphBindings bindings(layout);
+        auto              shared = binding(counts, { session.epoch(), session.epoch(), 1 });
         for (auto use : pass.uses) {
-            auto kind = same_kind || use.access == vk::GraphAccess::Write
-                            ? vk::GraphResourceKind::Buffer
-                            : vk::GraphResourceKind::Texture;
             bindings
-                .bind(use.binding, binding(counts, { session.epoch(), session.epoch(), 1 }, kind))
+                .bind(use.binding,
+                      same_kind || use.access == vk::GraphAccess::Write
+                          ? shared.clone()
+                          : binding(counts,
+                                    { session.epoch(), session.epoch(), 1 },
+                                    vk::GraphResourceKind::Texture))
                 .unwrap();
         }
         auto frozen = rstd::move(bindings).freeze(session, {}, &work).unwrap();
         EXPECT_EQ(counts->info, 2u);
         EXPECT_EQ(counts->frozen, 2u);
+        EXPECT_EQ(counts->live, 2u);
         EXPECT_EQ(counts->read_only, same_kind ? 0u : 1u);
         EXPECT_FALSE(frozen.resolve({ 2 }));
     }
@@ -1899,7 +1915,7 @@ TEST(GraphBindings, IndexedAliasValidationMatchesPairwiseRules) {
         bool                    expected = true;
         for (unsigned n {}; n < 6; ++n) {
             random               = random * 1664525u + 1013904223u;
-            identities[usize(n)] = { session.epoch(), session.epoch(), (random >> 16) % 9 + 1 };
+            identities[usize(n)] = { session.epoch(), session.epoch(), (random >> 16) % 9 };
             bindings.bind({ n }, binding(counts, identities[usize(n)])).unwrap();
             const auto& a = layout.versions()[usize(n)];
             for (unsigned j {}; j < n; ++j) {
