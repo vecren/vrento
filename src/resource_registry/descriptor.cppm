@@ -88,6 +88,7 @@ struct DescriptorLayoutEntry {
     resource::DescriptorLayoutHandle handle;
     DescriptorSetSchema              schema;
     vvk::DescriptorSetLayout         layout;
+    rstd::uint64_t                   allocation_identity {};
 };
 
 class DescriptorLayoutRegistry {
@@ -144,12 +145,18 @@ public:
             .index      = m_next_index++,
             .generation = m_generation,
         };
+        // Registry-local handles are insufficient if a native layout address is reused.
+        static rstd::uint64_t next_allocation_identity = 1;
+        auto                  allocation_identity =
+            __atomic_fetch_add(&next_allocation_identity, 1, __ATOMIC_RELAXED);
+        if (! allocation_identity) rstd::panic("descriptor layout identity exhausted");
         auto identity = normalized.clone();
         (void)m_entries.insert(handle,
                                DescriptorLayoutEntry {
-                                   .handle = handle,
-                                   .schema = rstd::move(normalized),
-                                   .layout = rstd::move(layout),
+                                   .handle              = handle,
+                                   .schema              = rstd::move(normalized),
+                                   .layout              = rstd::move(layout),
+                                   .allocation_identity = allocation_identity,
                                });
         (void)m_handles.insert(rstd::move(identity), handle);
         return Ok(handle);
@@ -793,7 +800,7 @@ public:
 
     void Reset() {
         m_packets.clear();
-        m_pool       = None();
+        m_allocator.clear();
         m_next_index = u64();
         ++m_generation;
         if (m_generation == u64()) ++m_generation;
@@ -812,19 +819,16 @@ private:
 
     auto AllocateSet(const vulkan::Device& device, VkDescriptorSetLayout layout)
         -> Result<vvk::DescriptorSetLease, resource::ResourceError> {
-        if (m_pool.is_none()) {
-            auto created = CreatePool(device);
-            if (created.is_err()) return Err(rstd::move(created).unwrap_err_unchecked());
-            m_pool = Some(rstd::move(created).unwrap_unchecked());
-        }
-
-        auto allocated = vvk::DescriptorArenaGeneration::Allocate(*m_pool, layout);
-        if (! allocated.allocated()) {
-            auto created = CreatePool(device);
-            if (created.is_err()) return Err(rstd::move(created).unwrap_err_unchecked());
-            m_pool    = Some(rstd::move(created).unwrap_unchecked());
-            allocated = vvk::DescriptorArenaGeneration::Allocate(*m_pool, layout);
-        }
+        static constexpr VkDescriptorPoolSize sizes[] {
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192 },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048 },
+        };
+        auto allocated = m_allocator.allocate(
+            *device.handle(),
+            vvk::DescriptorDeviceDispatch::FromDispatch(device.handle().Dispatch()),
+            { 2048, slice<VkDescriptorPoolSize>::from_raw_parts(sizes, usize(3)) },
+            layout);
         if (! allocated.allocated()) {
             return Err(resource::ResourceError {
                 .kind    = resource::ResourceErrorKind::BackendFailure,
@@ -837,39 +841,7 @@ private:
         return Ok(rstd::move(allocated.lease));
     }
 
-    auto CreatePool(const vulkan::Device& device)
-        -> Result<Arc<vvk::DescriptorArenaGeneration>, resource::ResourceError> {
-        auto sizes = Vec<VkDescriptorPoolSize>::with_capacity(usize(2));
-        sizes.push(VkDescriptorPoolSize {
-            .type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 8192,
-        });
-        sizes.push(VkDescriptorPoolSize {
-            .type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            .descriptorCount = 2048,
-        });
-        sizes.push(VkDescriptorPoolSize {
-            .type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .descriptorCount = 2048,
-        });
-        auto created = vvk::DescriptorArenaGeneration::Create(
-            *device.handle(),
-            2048,
-            sizes.as_slice(),
-            vvk::DescriptorDeviceDispatch::FromDispatch(device.handle().Dispatch()));
-        if (! created.created()) {
-            return Err(resource::ResourceError {
-                .kind    = resource::ResourceErrorKind::BackendFailure,
-                .message = rstd::format("create descriptor pool failed: {}",
-                                        static_cast<rstd::int32_t>(created.api_result)),
-                .source  = Some(resource::ResourceErrorSource::Native(
-                    static_cast<rstd::int32_t>(created.api_result))),
-            });
-        }
-        return Ok(rstd::move(*created.arena));
-    }
-
-    Option<Arc<vvk::DescriptorArenaGeneration>>              m_pool;
+    vvk::DescriptorLeaseAllocator                            m_allocator;
     HashMap<DescriptorSetPacketKey, vvk::DescriptorSetLease> m_packets;
     u64                                                      m_generation { 1 };
     u64                                                      m_next_index { 0 };

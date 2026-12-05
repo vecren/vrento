@@ -62,15 +62,139 @@ auto pin(const rstd::sync::Arc<SynchronizationOwner>& owner)
     return rstd::sync::Arc<dyn<rstd::any::Any>>::make(owner.clone());
 }
 void host_signal(vk::DeviceSession session, VkSemaphore semaphore, tex::Serial value) {
-    auto signal = reinterpret_cast<PFN_vkSignalSemaphoreKHR>(
-        session.device().handle().Dispatch().vkGetDeviceProcAddr(*session.device().handle(),
-                                                                 "vkSignalSemaphoreKHR"));
+    const auto& device = session.device().handle();
+    auto        lookup = device.Dispatch().vkGetDeviceProcAddr;
+    auto signal = reinterpret_cast<PFN_vkSignalSemaphore>(lookup(*device, "vkSignalSemaphore"));
+    if (! signal)
+        signal = reinterpret_cast<PFN_vkSignalSemaphore>(lookup(*device, "vkSignalSemaphoreKHR"));
     rstd_assert(signal);
     VkSemaphoreSignalInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
     info.semaphore = semaphore;
     info.value     = value;
-    rstd_assert(signal(*session.device().handle(), &info) == VK_SUCCESS);
+    rstd_assert(signal(*device, &info) == VK_SUCCESS);
 }
+
+TEST(TransientDescriptors, RecordingAndSubmissionRetirement) {
+    auto                  session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto                  context = vk::TextureContext::create(session).unwrap();
+    auto                  gate    = semaphore(session, true);
+    auto&                 layouts = session.graphics_resources().descriptors;
+    vk::DescriptorSetInfo info;
+    info.bindings.push({ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT });
+    const auto                 handle = layouts.Ensure(session.device(), info).unwrap();
+    const auto                 key    = vk::transient_descriptor_layout(**layouts.Resolve(handle));
+    const VkDescriptorPoolSize size { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 };
+    const vvk::DescriptorPoolDemand demand {
+        1, slice<VkDescriptorPoolSize>::from_raw_parts(&size, usize(1))
+    };
+
+    vvk::PipelineLayout        pipeline;
+    VkPipelineLayoutCreateInfo pipeline_info { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    pipeline_info.setLayoutCount = 1;
+    pipeline_info.pSetLayouts    = &key.layout;
+    const auto& device           = session.device().handle();
+    ASSERT_EQ(device.CreatePipelineLayout(pipeline_info, pipeline), VK_SUCCESS);
+
+    auto                            first = context.Begin().unwrap();
+    auto                            batch = vk::acquire_transient_descriptors(session, demand);
+    VkDescriptorSet                 initial {};
+    vvk::DescriptorAllocationCounts stats;
+    ASSERT_EQ(batch.allocate(key, initial, stats), VK_SUCCESS);
+    vk::retain_transient_descriptors(first, rstd::move(batch));
+    vvk::CommandBuffer(vk::native_recording(first, session).unwrap(), device.Dispatch())
+        .BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            *pipeline,
+                            0,
+                            slice<VkDescriptorSet>::from_raw_parts(&initial, usize(1)),
+                            {});
+
+    auto            cancelled = context.Begin().unwrap();
+    auto            second    = vk::acquire_transient_descriptors(session, demand);
+    VkDescriptorSet other {};
+    stats = {};
+    ASSERT_EQ(second.allocate(key, other, stats), VK_SUCCESS);
+    EXPECT_NE(initial, other);
+    EXPECT_EQ(stats.sets, 1u);
+    vk::retain_transient_descriptors(cancelled, rstd::move(second));
+    cancelled.discard();
+
+    context
+        .AttachWait(first,
+                    { *device,
+                      *gate->semaphore,
+                      vk::NativeSemaphoreKind::Timeline,
+                      1,
+                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                      pin(gate) })
+        .unwrap();
+    const auto      receipt = first.receipt();
+    const auto      done    = context.Submit(rstd::move(first)).unwrap();
+    const bool      pending = receipt.submitted() && ! done.poll().unwrap();
+    auto            during  = vk::acquire_transient_descriptors(session, demand);
+    VkDescriptorSet reused {};
+    stats                    = {};
+    const auto during_result = during.allocate(key, reused, stats);
+    // Unblock teardown before fatal test assertions.
+    host_signal(session, *gate->semaphore, 1);
+    context.wait(done).unwrap();
+    EXPECT_TRUE(pending);
+    ASSERT_EQ(during_result, VK_SUCCESS);
+    EXPECT_EQ(reused, other);
+    EXPECT_EQ(stats.pools, 0u);
+    EXPECT_EQ(stats.sets, 0u);
+    {
+        auto after = vk::acquire_transient_descriptors(session, demand);
+        ASSERT_EQ(after.allocate(key, reused, stats), VK_SUCCESS);
+        EXPECT_EQ(reused, initial);
+        EXPECT_EQ(stats.pools, 0u);
+        EXPECT_EQ(stats.sets, 0u);
+    }
+    auto abandoned = vk::acquire_transient_descriptors(session, demand);
+    ASSERT_EQ(abandoned.allocate(key, reused, stats), VK_SUCCESS);
+    EXPECT_EQ(reused, initial);
+    EXPECT_EQ(stats.sets, 0u);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
+TEST(TransientDescriptors, ClearRejectsCheckedOutBatchAndLayoutsKeepIdentity) {
+    auto                  session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto                  context = vk::TextureContext::create(session).unwrap();
+    auto&                 layouts = session.graphics_resources().descriptors;
+    vk::DescriptorSetInfo info;
+    info.bindings.push({ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT });
+    const auto key = vk::transient_descriptor_layout(
+        **layouts.Resolve(layouts.Ensure(session.device(), info).unwrap()));
+    {
+        auto       isolated      = session.with_isolated_graphics().unwrap();
+        auto&      other_layouts = isolated.graphics_resources().descriptors;
+        const auto other         = vk::transient_descriptor_layout(
+            **other_layouts.Resolve(other_layouts.Ensure(session.device(), info).unwrap()));
+        EXPECT_NE(other.generation, key.generation);
+    }
+    const VkDescriptorPoolSize      size { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 };
+    const vvk::DescriptorPoolDemand demand {
+        1, slice<VkDescriptorPoolSize>::from_raw_parts(&size, usize(1))
+    };
+    auto                            work  = context.Begin().unwrap();
+    auto                            batch = vk::acquire_transient_descriptors(session, demand);
+    vvk::DescriptorAllocationCounts stats;
+    VkDescriptorSet                 set {};
+    ASSERT_EQ(batch.allocate(key, set, stats), VK_SUCCESS);
+    vk::retain_transient_descriptors(work, rstd::move(batch));
+    vk::clear_transient_descriptors(session);
+    work.discard();
+    auto retry = vk::acquire_transient_descriptors(session, demand);
+    stats      = {};
+    ASSERT_EQ(retry.allocate(key, set, stats), VK_SUCCESS);
+    EXPECT_EQ(stats.pools, 1u);
+    EXPECT_EQ(stats.sets, 1u);
+    layouts.Reset();
+    const auto replacement = vk::transient_descriptor_layout(
+        **layouts.Resolve(layouts.Ensure(session.device(), info).unwrap()));
+    EXPECT_NE(replacement.generation, key.generation);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
 struct NativePassOwner {
     vk::DeviceSession session;
     vvk::RenderPass   pass;

@@ -1342,6 +1342,37 @@ TEST(GraphVulkan, UncertainSubmissionRetirement) {
     rstd_assert(assets->live == 0 && receipt.uncertain());
     rstd_assert(session.validation_errors() == 0);
 }
+TEST(GraphVulkan, UncertainSubmissionDoesNotRecycleDescriptors) {
+    auto  session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto  queue = Some(vk::TextureContext::create(
+                           session, Some(Box<dyn<vk::NativeQueueSubmit>>::make(UncertainSubmit {})))
+                           .unwrap());
+    auto& layouts = session.graphics_resources().descriptors;
+    vk::DescriptorSetInfo info;
+    info.bindings.push({ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT });
+    const auto key = vk::transient_descriptor_layout(
+        **layouts.Resolve(layouts.Ensure(session.device(), info).unwrap()));
+    const VkDescriptorPoolSize      size { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 };
+    const vvk::DescriptorPoolDemand demand {
+        1, slice<VkDescriptorPoolSize>::from_raw_parts(&size, usize(1))
+    };
+    auto                            work  = queue->Begin().unwrap();
+    auto                            batch = vk::acquire_transient_descriptors(session, demand);
+    VkDescriptorSet                 set {};
+    vvk::DescriptorAllocationCounts stats;
+    ASSERT_EQ(batch.allocate(key, set, stats), VK_SUCCESS);
+    vk::retain_transient_descriptors(work, rstd::move(batch));
+    const auto receipt = work.receipt();
+    EXPECT_EQ(queue->Submit(rstd::move(work)).unwrap_err().native, VK_ERROR_UNKNOWN);
+    EXPECT_TRUE(receipt.uncertain());
+    queue     = None();
+    auto next = vk::acquire_transient_descriptors(session, demand);
+    stats     = {};
+    ASSERT_EQ(next.allocate(key, set, stats), VK_SUCCESS);
+    EXPECT_EQ(stats.pools, 1u);
+    EXPECT_EQ(stats.sets, 1u);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
 TEST(GraphVulkan, AttachmentVariantsAndRetention) {
     auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto queue   = vk::TextureContext::create(session).unwrap();

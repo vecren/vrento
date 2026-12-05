@@ -35,6 +35,7 @@ struct GraphicsResources {
     resource_registry::PipelineLayoutRegistry   layouts;
     resource_registry::RenderPassRegistry       passes;
     resource_registry::PipelineRegistry         pipelines;
+    rstd::sync::Mutex<vvk::DescriptorRecycler>  transient_descriptors;
 };
 struct SessionSurface {
     VkSurfaceKHR handle { VK_NULL_HANDLE };
