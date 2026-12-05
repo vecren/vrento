@@ -997,12 +997,14 @@ class PreparedGraphProgram {
     static auto begin_preparation(DeviceSession session, VulkanPassSet graph,
                                   GraphBindings bindings, bool merge_scopes,
                                   graph_texture::Submission*                 work,
-                                  Option<rstd::sync::Arc<CompiledExecution>> execution)
+                                  Option<rstd::sync::Arc<CompiledExecution>> execution,
+                                  detail::GraphProbe*                        probe = nullptr)
         -> Result<PreparedGraphProgram, GraphExecutionError> {
         if (! bindings.matches(graph.binding_layout()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
         auto frozen = rstd::move(bindings).freeze(session, graph.resources(), work);
         if (frozen.is_err()) return Err(frozen.unwrap_err());
+        auto store = detail::GraphProbe::span(probe, detail::GraphWork::StoreProgram);
         auto data = rstd::sync::Arc<Data>::make(
             rstd::move(session), rstd::move(graph), rstd::move(frozen).unwrap());
         data->passes.reserve(data->plan.order.len());
@@ -1017,6 +1019,7 @@ class PreparedGraphProgram {
     auto advance(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
         auto& data = *data_;
         auto* probe = detail::GraphProbe::current();
+        auto  dispatch = detail::GraphProbe::span(probe, detail::GraphWork::Dispatch);
         if (data.session.lost())
             return Err(GraphExecutionError { GraphExecutionStage::Device,
                                              {},
@@ -1048,6 +1051,7 @@ class PreparedGraphProgram {
             auto        slot     = usize(order[position]);
             const auto& pass     = passes[slot];
             if (! data.group_ready) {
+                auto  group      = detail::GraphProbe::span(probe, detail::GraphWork::PrepareGroup);
                 usize last       = position;
                 Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>> group_scope;
                 context.scope    = None();
@@ -1111,6 +1115,7 @@ class PreparedGraphProgram {
                 return Err(rstd::move(error));
             }
             if (! prepared->ready()) return Ok(FrameProgress::Pending);
+            auto pack = detail::GraphProbe::span(probe, detail::GraphWork::PackPass);
             data.passes.push(PreparedPass(prepared->take_ready()));
             if (position == group.last) data.group_ready = false;
         }

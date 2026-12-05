@@ -329,9 +329,10 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
                                   Box<dyn<GraphicsScopeBackend>> scopes, bool merge_scopes,
                                   texture::Submission* work) const
     -> Result<GraphPreparation, GraphExecutionError> {
+    auto* probe = detail::GraphProbe::current();
+    auto  setup = detail::GraphProbe::span(probe, detail::GraphWork::FrameSetup);
     data_->execution->frame();
-    auto inputs_span =
-        detail::GraphProbe::span(detail::GraphProbe::current(), detail::GraphWork::Inputs);
+    auto inputs_span = detail::GraphProbe::span(probe, detail::GraphWork::Inputs);
     auto slots = Vec<Option<Arc<dyn<VulkanPass>>>>::with_capacity(data_->entries.len());
     for (usize i {}; i < data_->entries.len(); ++i) slots.push(None());
     for (const auto& input : inputs) {
@@ -350,8 +351,10 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
                                                            rstd::move(bindings),
                                                            merge_scopes,
                                                            work,
-                                                           Some(data_->dispatch.clone()));
+                                                           Some(data_->dispatch.clone()),
+                                                           probe);
     if (started.is_err()) return Err(started.unwrap_err());
+    auto pack                   = detail::GraphProbe::span(probe, detail::GraphWork::PackFrame);
     auto program                = started.unwrap();
     program.data_->native_owner = Some(Arc<dyn<rstd::any::Any>>::make(data_.clone()));
     program.data_->counters     = Some(data_->execution.clone());
@@ -366,11 +369,14 @@ auto CompiledGraph::instantiate(GraphBindings bindings, slice<PassFrameBinding> 
     auto* probe = detail::GraphProbe::current();
     if (probe) probe->report();
     auto span = detail::GraphProbe::span(probe, detail::GraphWork::Instantiate);
+    // Declare before the frame locals so finish includes releasing temporary backend and inputs.
+    decltype(span) finish;
     auto started =
         prepare_frame(rstd::move(bindings), inputs, rstd::move(scopes), merge_scopes, work);
     if (started.is_err()) return Err(started.unwrap_err());
     auto preparation = started.unwrap();
     auto result      = preparation.advance();
+    if (probe) finish = probe->span(detail::GraphWork::Finish);
     if (result.is_err()) return Err(result.unwrap_err());
     if (*result == FrameProgress::Pending) return Ok(PendingPreparation {});
     return Ok(preparation.program().unwrap());

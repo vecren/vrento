@@ -1,4 +1,5 @@
 export module vrento:vulkan.graph_probe;
+import rstd;
 import rstd.bench;
 
 using namespace rstd::prelude;
@@ -25,6 +26,13 @@ enum class GraphWork
     AccessUploads,
     AccessState,
     AccessBarriers,
+    FrameSetup,
+    StoreProgram,
+    PackFrame,
+    Dispatch,
+    PrepareGroup,
+    PackPass,
+    Finish,
     Count,
 };
 
@@ -42,12 +50,18 @@ enum class GraphEvent
 
 class GraphProbe {
     static constexpr ref<str> work_labels_[] {
-        "instantiate"_str,     "prepare.inputs"_str,     "freeze.validate"_str,
-        "freeze.aliases"_str,  "freeze.bindings"_str,    "prepare.scope"_str,
-        "prepare.pass"_str,    "prepare.callback"_str,   "prepare.wrap_pass"_str,
-        "record"_str,          "record.pass_access"_str, "record.binding_use"_str,
-        "access.texture"_str,  "access.uploads"_str,     "access.state"_str,
-        "access.barriers"_str,
+        "instantiate"_str,         "prepare.inputs"_str,
+        "freeze.validate"_str,     "freeze.aliases"_str,
+        "freeze.bindings"_str,     "prepare.scope"_str,
+        "prepare.pass"_str,        "prepare.callback"_str,
+        "prepare.wrap_pass"_str,   "record"_str,
+        "record.pass_access"_str,  "record.binding_use"_str,
+        "access.texture"_str,      "access.uploads"_str,
+        "access.state"_str,        "access.barriers"_str,
+        "prepare.frame_setup"_str, "prepare.store_program"_str,
+        "prepare.pack_frame"_str,  "prepare.dispatch"_str,
+        "prepare.group"_str,       "prepare.pack_pass"_str,
+        "prepare.finish"_str,
     };
     static constexpr ref<str> event_labels_[] {
         "freeze.slots"_str,          "record.uses"_str,
@@ -103,12 +117,27 @@ public:
         struct Total {
             usize count {};
             u128  ns {};
+            u128  self_ns {};
         };
+        // A drain contains completed spans from one recorder. Subtract direct children only.
+        rstd::collections::HashMap<u64, u128> child_times;
+        for (const auto& sample : completed->samples()) {
+            if (! sample.parent_sequence) continue;
+            auto parent  = *sample.parent_sequence;
+            auto elapsed = sample.elapsed.as_nanos();
+            if (auto total = child_times.get_mut(parent))
+                **total += elapsed;
+            else
+                child_times.insert(parent, elapsed);
+        }
         Total totals[unsigned(GraphWork::Count)] {};
         for (const auto& sample : completed->samples()) {
-            auto& item = totals[sample.probe.value.to_primitive()];
+            auto& item     = totals[sample.probe.value.to_primitive()];
+            auto  elapsed  = sample.elapsed.as_nanos();
+            auto  children = child_times.get(sample.sequence);
             ++item.count;
-            item.ns += sample.elapsed.as_nanos();
+            item.ns += elapsed;
+            item.self_ns += elapsed.saturating_sub(children ? **children : u128());
         }
         const auto id = reinterpret_cast<rstd::uintptr_t>(this);
         if (! completed->samples().is_empty() || completed->dropped_samples() != usize()) {
@@ -118,11 +147,13 @@ public:
                                completed->dropped_samples());
             for (unsigned i {}; i < unsigned(GraphWork::Count); ++i)
                 if (totals[i].count != usize())
-                    rstd::io::eprintln("Vrento graph recorder={} probe={} count={} total_ns={}",
-                                       id,
-                                       work_labels_[i],
-                                       totals[i].count,
-                                       totals[i].ns);
+                    rstd::io::eprintln(
+                        "Vrento graph recorder={} probe={} count={} total_ns={} self_ns={}",
+                        id,
+                        work_labels_[i],
+                        totals[i].count,
+                        totals[i].ns,
+                        totals[i].self_ns);
         }
         for (unsigned i {}; i < unsigned(GraphEvent::Count); ++i)
             if (events_[i] != usize())
