@@ -370,6 +370,7 @@ class FramebufferRegistry {
                                   rstd::uint32_t layers, slice<VkImageView> views,
                                   detail::GraphicsProbe* probe)
         -> Result<vvk::Framebuffer, resource::ResourceError> {
+        auto creation = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferCreate);
         VkFramebufferCreateInfo info {
             .sType           = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
             .pNext           = nullptr,
@@ -381,10 +382,7 @@ class FramebufferRegistry {
             .layers          = layers,
         };
         vvk::Framebuffer framebuffer;
-        auto created = [&] {
-            auto create = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferCreate);
-            return device.observe_result(device.handle().CreateFramebuffer(info, framebuffer));
-        }();
+        auto created = device.observe_result(device.handle().CreateFramebuffer(info, framebuffer));
         if (created != VK_SUCCESS)
             return Err(
                 resource::ResourceError { .message = "create framebuffer failed"_Str,
@@ -635,6 +633,7 @@ private:
     static auto CreateRenderPass(const Device& device, const RenderPassResourceDesc& desc,
                                  detail::GraphicsProbe* probe)
         -> Result<vvk::RenderPass, resource::ResourceError> {
+        auto creation = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassCreate);
         const bool              has_color   = desc.has_color_attachment;
         const bool              has_resolve = has_color && desc.has_resolve_attachment;
         VkAttachmentDescription color {
@@ -725,10 +724,7 @@ private:
             .pDependencies   = &dependency,
         };
         vvk::RenderPass pass;
-        auto created = [&] {
-            auto creation = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassCreate);
-            return device.observe_result(device.handle().CreateRenderPass(create, pass));
-        }();
+        auto created = device.observe_result(device.handle().CreateRenderPass(create, pass));
         if (created != VK_SUCCESS)
             return Err(
                 resource::ResourceError { .message = "create render pass failed"_Str,
@@ -871,6 +867,7 @@ private:
         if (found) return Ok(found->clone());
         auto created = RenderPassRegistry::CreateRenderPass(device, desc, probe);
         if (created.is_err()) return Err(rstd::move(created).unwrap_err());
+        auto store = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassStore);
         auto shared = Arc<vvk::RenderPass>::make(rstd::move(created).unwrap());
         passes_.insert(key, shared.clone(), probe);
         return Ok(rstd::move(shared));
@@ -899,6 +896,7 @@ private:
         auto created = FramebufferRegistry::CreateFramebuffer(device, pass, extent, 1,
                                                               native_views, probe);
         if (created.is_err()) return Err(rstd::move(created).unwrap_err());
+        auto store = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferStore);
         auto shared = Arc<vvk::Framebuffer>::make(rstd::move(created).unwrap());
         auto entry  = FramebufferEntry { .framebuffer = shared.clone(),
                                          .count = unsigned(views.len().to_primitive()) };

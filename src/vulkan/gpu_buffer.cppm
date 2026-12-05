@@ -434,13 +434,16 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::GraphGpuBufferBinding>
     : ImplBase<vrento::vulkan::GraphGpuBufferBinding> {
     auto Info() const -> vrento::vulkan::GraphBindingInfo { return self().Info(); }
     auto Texture() const -> Option<vrento::texture::TextureViewRef> { return self().Texture(); }
-    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use) const
+    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use,
+             const vrento::vulkan::GraphBindingFrame&) const
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
         return self().Use(work, use);
     }
-    auto Freeze(bool read_only) const -> Result<sync::Arc<dyn<vrento::vulkan::GraphBinding>>,
-                                                vrento::vulkan::GraphExecutionError> {
-        return self().Freeze(read_only);
+    auto Freeze(bool read_only, vrento::vulkan::GraphBindingFrame&) const
+        -> vrento::vulkan::GraphBinding::FreezeResult {
+        auto frozen = self().Freeze(read_only);
+        if (frozen.is_err()) return Err(frozen.unwrap_err());
+        return Ok(Some(frozen.unwrap()));
     }
     auto Release(vrento::texture::Submission& work, rstd::uint32_t family,
                  const vrento::vulkan::PassResourceUse& next) const

@@ -1708,10 +1708,13 @@ TEST(GraphVulkan, RepeatedFrozenTextureReadSurvivesCancelUntilSubmit) {
 
     const auto                revision = texture.content_revision();
     const vk::PassResourceUse read { .resource = { 1, 1 } };
-    auto                      frozen    = vk::GraphTextureBinding(view).Freeze(true).unwrap();
+    const vk::GraphTextureBinding binding(view);
+    vk::GraphBindingFrame     frozen, following;
+    binding.Freeze(true, frozen).unwrap();
+    binding.Freeze(true, following).unwrap();
     auto                      cancelled = context.Begin().unwrap();
-    ASSERT_TRUE(frozen->Use(cancelled, read).is_ok());
-    ASSERT_TRUE(frozen->Use(cancelled, read).is_ok());
+    ASSERT_TRUE(binding.Use(cancelled, read, frozen).is_ok());
+    ASSERT_TRUE(binding.Use(cancelled, read, frozen).is_ok());
     cancelled.discard();
 
     auto                     writer = context.Begin().unwrap();
@@ -1723,20 +1726,43 @@ TEST(GraphVulkan, RepeatedFrozenTextureReadSurvivesCancelUntilSubmit) {
     EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
 
     auto retry = context.Begin().unwrap();
-    ASSERT_TRUE(frozen->Use(retry, read).is_ok());
-    ASSERT_TRUE(frozen->Use(retry, read).is_ok());
+    ASSERT_TRUE(binding.Use(retry, read, frozen).is_ok());
+    ASSERT_TRUE(binding.Use(retry, read, frozen).is_ok());
     context.wait(context.Submit(rstd::move(retry)).unwrap()).unwrap();
     EXPECT_EQ(texture.content_revision(), revision);
 
-    auto reused = frozen->Use(writer, read);
+    auto reused = binding.Use(writer, read, frozen);
     ASSERT_TRUE(reused.is_err());
     auto error = reused.unwrap_err();
     EXPECT_EQ(error.stage, vk::GraphExecutionStage::Access);
     auto cause = error.texture_error();
     ASSERT_TRUE(cause);
     EXPECT_EQ((*cause)->kind, tex::ErrorKind::Stale);
+
+    blocked = writer.commands()->UseTexture(write);
+    ASSERT_TRUE(blocked.is_err());
+    EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
+    auto next = context.Begin().unwrap();
+    ASSERT_TRUE(binding.Use(next, read, following).is_ok());
+    context.wait(context.Submit(rstd::move(next)).unwrap()).unwrap();
+
     EXPECT_TRUE(writer.commands()->UseTexture(write).is_ok());
     writer.discard();
+
+    vk::GraphBindingFrame before, after;
+    binding.Freeze(false, before).unwrap();
+    auto update = context.Begin().unwrap();
+    Vec<u8> next_bytes;
+    next_bytes.resize(usize(4), u8(1));
+    update.commands()
+        ->Upload({ .target = view, .width = 1, .height = 1, .bytes = rstd::move(next_bytes) })
+        .unwrap();
+    context.wait(context.Submit(rstd::move(update)).unwrap()).unwrap();
+    binding.Freeze(false, after).unwrap();
+    auto updated = context.Begin().unwrap();
+    EXPECT_TRUE(binding.Use(updated, read, before).is_err());
+    EXPECT_TRUE(binding.Use(updated, read, after).is_ok());
+    updated.discard();
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(GraphVulkan, TextureRecordingRetainsDistinctViewsAndReadLeases) {
@@ -1852,7 +1878,7 @@ struct Impl<vk::GraphBinding, vrento_test::binding_index::Binding>
     : ImplBase<vrento_test::binding_index::Binding> {
     auto Info() const -> vk::GraphBindingInfo { return self().Info(); }
     auto Texture() const -> Option<tex::TextureViewRef> { return None(); }
-    auto Use(tex::Submission&, const vk::PassResourceUse&) const
+    auto Use(tex::Submission&, const vk::PassResourceUse&, const vk::GraphBindingFrame&) const
         -> Result<empty, vk::GraphExecutionError> {
         return Ok(empty {});
     }
@@ -1860,9 +1886,10 @@ struct Impl<vk::GraphBinding, vrento_test::binding_index::Binding>
         -> Result<empty, vk::GraphExecutionError> {
         return Ok(empty {});
     }
-    auto Freeze(bool read_only) const
-        -> Result<sync::Arc<dyn<vk::GraphBinding>>, vk::GraphExecutionError> {
-        return self().Freeze(read_only);
+    auto Freeze(bool read_only, vk::GraphBindingFrame&) const -> vk::GraphBinding::FreezeResult {
+        auto frozen = self().Freeze(read_only);
+        if (frozen.is_err()) return Err(frozen.unwrap_err());
+        return Ok(Some(frozen.unwrap()));
     }
 };
 } // namespace rstd
@@ -2022,25 +2049,27 @@ TEST(GraphBindings, FreezePassPropagatesWritesAcrossPhysicalAliases) {
                      vk::PassStages::Compute,
                      { .size = 64 } });
     auto layout = vk::GraphBindingLayout::for_pass(9, pass);
-    for (bool same_kind : { true, false }) {
+    vk::GraphPhysicalSlots cached;
+    for (unsigned scenario : { 0u, 0u, 1u, 1u, 2u, 2u, 0u }) {
         auto              counts = rstd::sync::Arc<Counts>::make();
         vk::GraphBindings bindings(layout);
         auto              shared = binding(counts, { session.epoch(), session.epoch(), 1 });
         for (auto use : pass.uses) {
             bindings
                 .bind(use.binding,
-                      same_kind || use.access == vk::GraphAccess::Write
+                      ! scenario || use.access == vk::GraphAccess::Write
                           ? shared.clone()
                           : binding(counts,
-                                    { session.epoch(), session.epoch(), 1 },
-                                    vk::GraphResourceKind::Texture))
+                                    { session.epoch(), session.epoch(), scenario == 1 ? 1u : 2u },
+                                    scenario == 1 ? vk::GraphResourceKind::Texture
+                                                  : vk::GraphResourceKind::Buffer))
                 .unwrap();
         }
-        auto frozen = rstd::move(bindings).freeze(session, {}, &work).unwrap();
+        auto frozen = rstd::move(bindings).freeze(session, {}, &work, &cached).unwrap();
         EXPECT_EQ(counts->info, 2u);
         EXPECT_EQ(counts->frozen, 2u);
         EXPECT_EQ(counts->live, 2u);
-        EXPECT_EQ(counts->read_only, same_kind ? 0u : 1u);
+        EXPECT_EQ(counts->read_only, scenario ? 1u : 0u);
         EXPECT_FALSE(frozen.resolve({ 2 }));
     }
     work.discard();

@@ -973,7 +973,8 @@ TEST(VulkanRenderer, SurfaceTargetAndScopeOwnTheAcquiredImage) {
     {
         auto binding = Arc<dyn<vk::GraphBinding>>::make(
             vk::SurfaceGraphBinding(session, target->lease(), target->owner()));
-        binding->Freeze(false).unwrap();
+        vk::GraphBindingFrame frame;
+        EXPECT_FALSE(binding->Freeze(false, frame).unwrap());
     }
     EXPECT_TRUE(lifetime.upgrade());
     EXPECT_TRUE(cache_lifetime.upgrade());

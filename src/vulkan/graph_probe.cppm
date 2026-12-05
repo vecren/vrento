@@ -45,6 +45,8 @@ enum class GraphEvent
     ImageBarrier,
     RetainedView,
     ReusedView,
+    PhysicalSlotsHit,
+    PhysicalSlotsMiss,
     Count,
 };
 
@@ -67,7 +69,8 @@ class GraphProbe {
         "freeze.slots"_str,          "record.uses"_str,
         "access.first_texture"_str,  "access.repeated_texture"_str,
         "access.image_barriers"_str, "access.retained_views"_str,
-        "access.reused_views"_str,
+        "access.reused_views"_str,    "freeze.physical_slots_hit"_str,
+        "freeze.physical_slots_miss"_str,
     };
     static_assert(sizeof(work_labels_) / sizeof(work_labels_[0]) == unsigned(GraphWork::Count));
     static_assert(sizeof(event_labels_) / sizeof(event_labels_[0]) == unsigned(GraphEvent::Count));

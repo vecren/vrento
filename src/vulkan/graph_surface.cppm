@@ -91,7 +91,7 @@ public:
                 vrento::vulkan::GraphExecutionCause::Texture(used.unwrap_err()) });
         return Ok(empty {});
     }
-    auto Freeze(bool) const -> Result<Arc<dyn<GraphBinding>>, GraphExecutionError>;
+    auto Freeze() const -> Result<empty, GraphExecutionError>;
 };
 struct SurfaceScopeResources {
     DeviceSession            session;
@@ -149,13 +149,16 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::SurfaceGraphBinding>
     : ImplBase<vrento::vulkan::SurfaceGraphBinding> {
     auto Info() const -> vrento::vulkan::GraphBindingInfo { return self().Info(); }
     auto Texture() const -> Option<vrento::texture::TextureViewRef> { return self().Texture(); }
-    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use) const
+    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use,
+             const vrento::vulkan::GraphBindingFrame&) const
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
         return self().Use(work, use);
     }
-    auto Freeze(bool read_only) const -> Result<sync::Arc<dyn<vrento::vulkan::GraphBinding>>,
-                                                vrento::vulkan::GraphExecutionError> {
-        return self().Freeze(read_only);
+    auto Freeze(bool, vrento::vulkan::GraphBindingFrame&) const
+        -> vrento::vulkan::GraphBinding::FreezeResult {
+        auto frozen = self().Freeze();
+        if (frozen.is_err()) return Err(frozen.unwrap_err());
+        return Ok(None());
     }
     auto Release(vrento::texture::Submission&, rstd::uint32_t,
                  const vrento::vulkan::PassResourceUse& next) const
@@ -194,11 +197,10 @@ struct Impl<vrento::vulkan::VulkanPassBackend, vrento::vulkan::SurfaceReleaseBac
 } // namespace rstd
 namespace vrento::vulkan
 {
-auto SurfaceGraphBinding::Freeze(bool) const
-    -> Result<Arc<dyn<GraphBinding>>, GraphExecutionError> {
+auto SurfaceGraphBinding::Freeze() const -> Result<empty, GraphExecutionError> {
     if (! lease_.valid() || ! owner_)
         return Err(GraphExecutionError { GraphExecutionStage::Binding });
-    return Ok(Arc<dyn<GraphBinding>>::make(SurfaceGraphBinding(*this)));
+    return Ok(empty {});
 }
 auto SurfaceReleaseBackend::Prepare(const PassExecutionInfo&, const GraphPrepareContext&)
     -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {

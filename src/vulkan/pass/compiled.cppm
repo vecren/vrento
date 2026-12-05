@@ -197,10 +197,12 @@ public:
                                    rstd::move(binding)));
     }
     auto prepare_frame(GraphBindings, slice<PassFrameBinding>, Box<dyn<GraphicsScopeBackend>>,
-                       bool merge_scopes = true, texture::Submission* work = nullptr) const
+                       bool merge_scopes = true, texture::Submission* work = nullptr,
+                       GraphPhysicalSlots* physical = nullptr) const
         -> Result<GraphPreparation, GraphExecutionError>;
     auto instantiate(GraphBindings, slice<PassFrameBinding>, Box<dyn<GraphicsScopeBackend>>,
-                     bool merge_scopes = true, texture::Submission* work = nullptr) const
+                     bool merge_scopes = true, texture::Submission* work = nullptr,
+                     GraphPhysicalSlots* physical = nullptr) const
         -> Result<Preparation<PreparedGraphProgram>, GraphExecutionError>;
 };
 
@@ -327,7 +329,7 @@ auto CompiledPass::record(GraphBindings bindings, Option<PassFrameBinding> input
 }
 auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding> inputs,
                                   Box<dyn<GraphicsScopeBackend>> scopes, bool merge_scopes,
-                                  texture::Submission* work) const
+                                  texture::Submission* work, GraphPhysicalSlots* physical) const
     -> Result<GraphPreparation, GraphExecutionError> {
     auto* probe = detail::GraphProbe::current();
     auto  setup = detail::GraphProbe::span(probe, detail::GraphWork::FrameSetup);
@@ -352,7 +354,8 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
                                                            merge_scopes,
                                                            work,
                                                            Some(data_->dispatch.clone()),
-                                                           probe);
+                                                           probe,
+                                                           physical);
     if (started.is_err()) return Err(started.unwrap_err());
     auto pack                   = detail::GraphProbe::span(probe, detail::GraphWork::PackFrame);
     auto program                = started.unwrap();
@@ -364,7 +367,7 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
 }
 auto CompiledGraph::instantiate(GraphBindings bindings, slice<PassFrameBinding> inputs,
                                 Box<dyn<GraphicsScopeBackend>> scopes, bool merge_scopes,
-                                texture::Submission* work) const
+                                texture::Submission* work, GraphPhysicalSlots* physical) const
     -> Result<Preparation<PreparedGraphProgram>, GraphExecutionError> {
     auto* probe = detail::GraphProbe::current();
     if (probe) probe->report();
@@ -372,7 +375,7 @@ auto CompiledGraph::instantiate(GraphBindings bindings, slice<PassFrameBinding> 
     // Declare before the frame locals so finish includes releasing temporary backend and inputs.
     decltype(span) finish;
     auto started =
-        prepare_frame(rstd::move(bindings), inputs, rstd::move(scopes), merge_scopes, work);
+        prepare_frame(rstd::move(bindings), inputs, rstd::move(scopes), merge_scopes, work, physical);
     if (started.is_err()) return Err(started.unwrap_err());
     auto preparation = started.unwrap();
     auto result      = preparation.advance();

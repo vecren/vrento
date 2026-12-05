@@ -5,6 +5,7 @@ import :resource_registry.graphics_probe;
 import rstd;
 
 using namespace rstd::prelude;
+using vrento::resource_registry::detail::GraphicsEvent;
 using vrento::resource_registry::detail::GraphicsProbe;
 using vrento::resource_registry::detail::GraphicsWork;
 
@@ -28,6 +29,12 @@ class GraphicsScopeCache {
     auto prepare(const GraphPrepareContext&, const detail::GraphicsScopePlan&)
         -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
                   GraphExecutionError>;
+    void prune(GraphicsProbe* probe, GraphicsWork work) {
+        auto span = GraphicsProbe::span(probe, work);
+        prepares_since_collect_ = 0;
+        if (session_ && session_->lost()) registry_.Reset(probe);
+        else registry_.PruneExpired(probe);
+    }
 
 public:
     auto Prepare(const GraphicsDescription&, const GraphPrepareContext&)
@@ -35,10 +42,8 @@ public:
                   GraphExecutionError>;
     void collect() {
         auto* probe = probe_ ? &**probe_ : nullptr;
-        auto prune  = GraphicsProbe::span(probe, GraphicsWork::Prune);
-        prepares_since_collect_ = 0;
-        if (session_ && session_->lost()) registry_.Reset(probe);
-        else registry_.PruneExpired(probe);
+        if (probe) probe->begin_work();
+        prune(probe, GraphicsWork::Collect);
     }
 };
 } // namespace vrento::vulkan
@@ -80,19 +85,20 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
     if (GraphicsProbe::enabled()) {
         if (probe_.is_none()) probe_ = Some(Box<GraphicsProbe>::make());
         probe = &**probe_;
-        probe->report_if_due();
+        probe->begin_work();
     }
+    GraphicsProbe::record(probe, GraphicsEvent::ScopeAttempt);
     auto scope = GraphicsProbe::span(probe, GraphicsWork::Prepare);
     if (session_.is_none())
         session_ = Some(DeviceSession(context.session));
     else if (session_->epoch() != context.session.epoch())
         return Err(GraphExecutionError { GraphExecutionStage::Device });
     if (context.session.lost()) {
-        collect();
+        prune(probe, GraphicsWork::Prune);
         return Err(GraphExecutionError { GraphExecutionStage::Device, {}, {},
                                          GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST) });
     }
-    if (++prepares_since_collect_ == 64) collect();
+    if (++prepares_since_collect_ == 64) prune(probe, GraphicsWork::Prune);
     auto attachments = GraphicsProbe::span(probe, GraphicsWork::Attachments);
     GraphicsScopeInfo info {
         .signature   = plan.signature,
@@ -137,9 +143,7 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
                                                  GraphExecutionCause::Texture(sliced.unwrap_err()) });
             view = Some(rstd::move(sliced).unwrap());
         }
-        auto native_work = GraphicsProbe::span(probe, GraphicsWork::AttachmentKey);
-        auto native      = checked_native_view(*view);
-        (void)native_work.finish();
+        auto native = checked_native_view(*view);
         if (native.is_err())
             return Err(GraphExecutionError { GraphExecutionStage::Prepare,
                                              {},
@@ -176,13 +180,14 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
         return Err(GraphExecutionError { GraphExecutionStage::Binding });
     (void)attachments.finish();
     auto count = usize(info.clear_count);
+    GraphicsProbe::record(probe, GraphicsEvent::AttachmentsResolved, count);
     auto target = registry_.TryEnsure(
         context.session.device(), info.signature, info.extent,
         slice<texture::TextureViewRef>::from_raw_parts(views.data(), count),
         slice<VkImageView>::from_raw_parts(native_views.data(), count), probe);
     if (target.is_err()) {
         if (context.session.lost()) {
-            collect();
+            prune(probe, GraphicsWork::Prune);
             return Err(GraphExecutionError { GraphExecutionStage::Prepare, {}, {},
                                              GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST) });
         }
@@ -193,8 +198,10 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
     auto resources   = rstd::move(target).unwrap();
     info.render_pass  = **resources.render_pass;
     info.framebuffer  = **resources.framebuffer;
-    return Ok(rstd::sync::Arc<dyn<PreparedGraphicsScope>>::make(GraphicsScopeResources {
+    auto prepared = rstd::sync::Arc<dyn<PreparedGraphicsScope>>::make(GraphicsScopeResources {
         context.session, info, rstd::move(views), rstd::move(resources.render_pass),
-        rstd::move(resources.framebuffer) }));
+        rstd::move(resources.framebuffer) });
+    GraphicsProbe::record(probe, GraphicsEvent::ScopeReady);
+    return Ok(rstd::move(prepared));
 }
 } // namespace vrento::vulkan

@@ -20,7 +20,6 @@ struct GraphHostBufferBinding {
                  bytes };
     }
     auto Texture() const -> Option<tex::TextureViewRef> { return None(); }
-    auto Freeze(bool) const -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError>;
     auto Use(tex::Submission& work, const PassResourceUse& use) const
         -> Result<empty, GraphExecutionError> {
         if (! buffer.valid() || ! bytes || use.range.offset > bytes || ! use.range.size ||
@@ -66,13 +65,14 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::GraphHostBufferBinding
     : ImplBase<vrento::vulkan::GraphHostBufferBinding> {
     auto Info() const -> vrento::vulkan::GraphBindingInfo { return self().Info(); }
     auto Texture() const -> Option<vrento::texture::TextureViewRef> { return self().Texture(); }
-    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use) const
+    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use,
+             const vrento::vulkan::GraphBindingFrame&) const
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
         return self().Use(work, use);
     }
-    auto Freeze(bool read_only) const -> Result<sync::Arc<dyn<vrento::vulkan::GraphBinding>>,
-                                                vrento::vulkan::GraphExecutionError> {
-        return self().Freeze(read_only);
+    auto Freeze(bool, vrento::vulkan::GraphBindingFrame&) const
+        -> vrento::vulkan::GraphBinding::FreezeResult {
+        return Ok(None());
     }
     auto Release(vrento::texture::Submission& work, rstd::uint32_t family,
                  const vrento::vulkan::PassResourceUse& next) const
@@ -85,11 +85,3 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::GraphHostBufferBinding
     }
 };
 } // namespace rstd
-namespace vrento::vulkan
-{
-auto GraphHostBufferBinding::Freeze(bool) const
-    -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError> {
-    return Ok(rstd::sync::Arc<dyn<GraphBinding>>::make(
-        GraphHostBufferBinding { session, buffer.clone(), bytes }));
-}
-} // namespace vrento::vulkan

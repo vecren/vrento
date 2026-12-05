@@ -19,8 +19,14 @@ struct GraphBindingInfo {
     GraphIndex              mip_levels { 1 }, layers { 1 }, aspects { 1 };
     GraphSerial             content_revision {};
 };
+class GraphBindingFrame {
+    friend class GraphTextureBinding;
+    Option<graph_texture::Serial>                  revision_;
+    Option<rstd::sync::Arc<TextureReadReservation>> reservation_;
+};
 struct GraphBinding {
-    using Trait                  = GraphBinding;
+    using Trait        = GraphBinding;
+    using FreezeResult = Result<Option<rstd::sync::Arc<dyn<GraphBinding>>>, GraphExecutionError>;
     static constexpr bool direct = false;
     template<class Self, class = void>
     struct Api {
@@ -29,13 +35,14 @@ struct GraphBinding {
         auto Texture() const -> Option<graph_texture::TextureViewRef> {
             return rstd::trait_call<1>(this);
         }
-        auto Use(graph_texture::Submission& work, const PassResourceUse& use) const
+        auto Use(graph_texture::Submission& work, const PassResourceUse& use,
+                 const GraphBindingFrame& frame) const
             -> Result<empty, GraphExecutionError> {
-            return rstd::trait_call<2>(this, work, use);
+            return rstd::trait_call<2>(this, work, use, frame);
         }
-        auto Freeze(bool read_only) const
-            -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError> {
-            return rstd::trait_call<3>(this, read_only);
+        // None keeps the original binding; mutable access state belongs to this frame.
+        auto Freeze(bool read_only, GraphBindingFrame& frame) const -> FreezeResult {
+            return rstd::trait_call<3>(this, read_only, frame);
         }
         auto Release(graph_texture::Submission& work, rstd::uint32_t family,
                      const PassResourceUse& next) const -> Result<empty, GraphExecutionError> {
@@ -45,9 +52,19 @@ struct GraphBinding {
     template<class T>
     using Funcs = TraitFuncs<&T::Info, &T::Texture, &T::Use, &T::Freeze, &T::Release>;
 };
+class GraphPhysicalSlots {
+    friend class GraphBindings;
+    Option<GraphBindingLayout>                 layout_;
+    Vec<resource_registry::PhysicalBindingKey> keys_;
+    Vec<bool>                                  written_;
+};
 class GraphBindings {
-    GraphBindingLayout                              layout_;
-    Vec<Option<rstd::sync::Arc<dyn<GraphBinding>>>> entries_;
+    struct Entry {
+        Option<rstd::sync::Arc<dyn<GraphBinding>>> binding;
+        GraphBindingFrame                         frame;
+    };
+    GraphBindingLayout layout_;
+    Vec<Entry>         entries_;
 
     Option<resource_registry::PhysicalBindingLayout> physical_layout_;
     Vec<Option<usize>>                               physical_slots_;
@@ -116,7 +133,7 @@ class GraphBindings {
 public:
     explicit GraphBindings(const GraphBindingLayout& layout): layout_(layout) {
         entries_.reserve(layout_.versions().len());
-        for (usize i {}; i < layout_.versions().len(); ++i) entries_.push(None());
+        for (usize i {}; i < layout_.versions().len(); ++i) entries_.push({});
     }
     bool matches(const GraphBindingLayout& layout) const { return layout_.same_layout(layout); }
     auto scope() const -> GraphSerial { return layout_.scope(); }
@@ -133,7 +150,7 @@ public:
               Option<usize> physical = None()) -> Result<empty, GraphExecutionError> {
         if (usize(slot.index) >= entries_.len())
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
-        auto& entry = entries_[usize(slot.index)];
+        auto& entry = entries_[usize(slot.index)].binding;
         if (entry) {
             const auto& version = layout_.versions()[usize(slot.index)];
             return Err(GraphExecutionError {
@@ -146,11 +163,20 @@ public:
     auto resolve(GraphBindingSlot slot) const [[clang::lifetimebound]]
     -> Option<ref<dyn<GraphBinding>>> {
         if (usize(slot.index) >= entries_.len()) return None();
-        const auto& entry = entries_[usize(slot.index)];
+        const auto& entry = entries_[usize(slot.index)].binding;
         return entry ? Some((*entry).as_ptr().as_ptr().as_ref()) : None();
     }
+    auto use(graph_texture::Submission& work, const PassResourceUse& access, PassId pass) const
+        -> Result<empty, GraphExecutionError> {
+        const auto index = usize(access.binding.index);
+        if (index >= entries_.len() || ! entries_[index].binding)
+            return Err(GraphExecutionError { GraphExecutionStage::Binding, pass, access.resource });
+        const auto& entry = entries_[index];
+        return (*entry.binding)->Use(work, access, entry.frame);
+    }
     auto freeze(const DeviceSession& session, slice<GraphBindingRequirement> resources,
-                graph_texture::Submission* work) && -> Result<GraphBindings, GraphExecutionError> {
+                graph_texture::Submission* work, GraphPhysicalSlots* cached = nullptr) &&
+        -> Result<GraphBindings, GraphExecutionError> {
         auto* probe    = detail::GraphProbe::current();
         auto  validate = detail::GraphProbe::span(probe, detail::GraphWork::ValidateBindings);
         auto entries = rstd::move(entries_);
@@ -161,15 +187,24 @@ public:
                 {},
                 session.lost() ? GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST)
                                : GraphExecutionCause::Reason(GraphFailure::Closed) });
-        auto                                      versions = layout_.versions();
-        Vec<resource_registry::PhysicalBindingKey> physical;
-        physical.reserve(versions.len());
+        auto versions = layout_.versions();
+        Vec<resource_registry::PhysicalBindingKey> temporary;
+        auto& physical = cached ? cached->keys_ : temporary;
+        bool reuse_slots = cached && cached->layout_ && matches(*cached->layout_);
+        if (cached) {
+            if (! reuse_slots) {
+                cached->layout_ = None();
+                physical.resize_with(versions.len(), [] { return resource_registry::PhysicalBindingKey {}; });
+            }
+        } else {
+            physical.reserve(versions.len());
+        }
         for (usize i {}; i < versions.len(); ++i) {
             const auto& version = versions[i];
-            auto&       entry   = entries[i];
+            auto&       entry   = entries[i].binding;
             if (! version.used) {
                 entry = None();
-                physical.push({});
+                if (! cached) physical.push({});
                 continue;
             }
             const auto id = version.version.resource;
@@ -192,15 +227,38 @@ public:
                     return Err(GraphExecutionError {
                         GraphExecutionStage::Binding, version.first_pass, id });
             }
-            physical.push(physical_key(info));
+            auto key = physical_key(info);
+            if (cached) {
+                if (reuse_slots && key != physical[i]) {
+                    // A failed freeze may leave only a prefix updated.
+                    cached->layout_ = None();
+                    reuse_slots = false;
+                }
+                if (! reuse_slots) physical[i] = key;
+            } else {
+                physical.push(rstd::move(key));
+            }
         }
         (void)validate.finish();
         auto classify = detail::GraphProbe::span(probe, detail::GraphWork::ClassifyAliases);
-        auto written  = physical_writes(physical.as_slice());
+        Vec<bool> local_written;
+        if (! reuse_slots) {
+            auto written = physical_writes(physical.as_slice());
+            if (cached) {
+                cached->layout_ = Some(GraphBindingLayout(layout_));
+                cached->written_ = rstd::move(written);
+            } else {
+                local_written = rstd::move(written);
+            }
+        }
+        if (cached && probe)
+            probe->count(reuse_slots ? detail::GraphEvent::PhysicalSlotsHit
+                                     : detail::GraphEvent::PhysicalSlotsMiss);
+        const auto written = cached ? cached->written_.as_slice() : local_written.as_slice();
         (void)classify.finish();
         auto freeze = detail::GraphProbe::span(probe, detail::GraphWork::FreezeBindings);
         for (usize i {}; i < entries.len(); ++i) {
-            auto& entry = entries[i];
+            auto& entry = entries[i].binding;
             if (! entry) continue;
             if (probe) probe->count(detail::GraphEvent::FrozenSlots);
             const auto& version = versions[i];
@@ -219,14 +277,14 @@ public:
                     read_only = ! recorded.unwrap();
                 }
             }
-            auto frozen = (*entry)->Freeze(read_only);
+            auto frozen = (*entry)->Freeze(read_only, entries[i].frame);
             if (frozen.is_err()) {
                 auto error     = frozen.unwrap_err();
                 error.resource = version.version.resource;
                 if (! error.pass.value) error.pass = version.first_pass;
                 return Err(rstd::move(error));
             }
-            entry = Some(frozen.unwrap());
+            if (frozen->is_some()) entry = frozen.unwrap();
         }
         physical_layout_ = None();
         physical_slots_  = {};
@@ -266,15 +324,12 @@ inline auto graph_texture_access(const PassResourceUse& use) -> Option<graph_tex
     return Some(access);
 }
 class GraphTextureBinding {
-    graph_texture::TextureViewRef                   view_;
-    graph_texture::Serial                           revision_ {};
-    bool                                            frozen_ {};
-    Option<rstd::sync::Arc<TextureReadReservation>> reservation_;
+    graph_texture::TextureViewRef view_;
 
 public:
     explicit GraphTextureBinding(graph_texture::TextureViewRef view): view_(rstd::move(view)) {}
-    auto Freeze(bool read_only) const
-        -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError>;
+    auto Freeze(bool read_only, GraphBindingFrame& frame) const
+        -> Result<empty, GraphExecutionError>;
     auto Release(graph_texture::Submission& work, rstd::uint32_t family,
                  const PassResourceUse& next) const -> Result<empty, GraphExecutionError> {
         auto native = rstd::any::downcast_ref<NativeTexture>(
@@ -321,16 +376,17 @@ public:
     auto Texture() const -> Option<graph_texture::TextureViewRef> {
         return Some(graph_texture::TextureViewRef(view_));
     }
-    auto Use(graph_texture::Submission& work, const PassResourceUse& use) const
+    auto Use(graph_texture::Submission& work, const PassResourceUse& use,
+             const GraphBindingFrame& frame) const
         -> Result<empty, GraphExecutionError> {
-        if (frozen_ && use.access == GraphAccess::Read && use.version == 0 &&
-            revision_ != view_.texture().content_revision())
+        if (frame.revision_ && use.access == GraphAccess::Read && use.version == 0 &&
+            *frame.revision_ != view_.texture().content_revision())
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, use.resource });
-        if (reservation_) {
+        if (frame.reservation_) {
             auto native = rstd::any::downcast_ref<NativeTexture>(
                 graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());
             auto attached =
-                attach_prepared_texture_read(work, native.unwrap()->session, *reservation_);
+                attach_prepared_texture_read(work, native.unwrap()->session, *frame.reservation_);
             if (attached.is_err())
                 return Err(GraphExecutionError {
                     GraphExecutionStage::Access,
@@ -395,7 +451,6 @@ public:
             return Err(GraphExecutionError { GraphExecutionStage::Unsupported, {}, next.resource });
         return Ok(empty {});
     }
-    auto Freeze(bool) const -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError>;
     auto Use(graph_texture::Submission& work, const PassResourceUse& use) const
         -> Result<empty, GraphExecutionError> {
         if (! session_.valid() || ! allocation_ ||
@@ -666,10 +721,7 @@ inline auto record_pass_access(const PassExecutionInfo& pass, const GraphBinding
     auto  record_use = [&](const PassResourceUse& use) -> Result<empty, GraphExecutionError> {
         if (probe) probe->count(detail::GraphEvent::PhysicalUses);
         auto binding_use = detail::GraphProbe::span(probe, detail::GraphWork::BindingUse);
-        auto binding     = bindings.resolve(use.binding);
-        if (binding.is_none())
-            return Err(GraphExecutionError { GraphExecutionStage::Binding, pass.id, use.resource });
-        return (*binding)->Use(work, use);
+        return bindings.use(work, use, pass.id);
     };
     if (order) {
         for (auto index : *order) {
@@ -998,11 +1050,12 @@ class PreparedGraphProgram {
                                   GraphBindings bindings, bool merge_scopes,
                                   graph_texture::Submission*                 work,
                                   Option<rstd::sync::Arc<CompiledExecution>> execution,
-                                  detail::GraphProbe*                        probe = nullptr)
+                                  detail::GraphProbe*                        probe = nullptr,
+                                  GraphPhysicalSlots*                        physical = nullptr)
         -> Result<PreparedGraphProgram, GraphExecutionError> {
         if (! bindings.matches(graph.binding_layout()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
-        auto frozen = rstd::move(bindings).freeze(session, graph.resources(), work);
+        auto frozen = rstd::move(bindings).freeze(session, graph.resources(), work, physical);
         if (frozen.is_err()) return Err(frozen.unwrap_err());
         auto store = detail::GraphProbe::span(probe, detail::GraphWork::StoreProgram);
         auto data = rstd::sync::Arc<Data>::make(
@@ -1252,7 +1305,8 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::GraphUploadedBufferBin
     : ImplBase<vrento::vulkan::GraphUploadedBufferBinding> {
     auto Info() const -> vrento::vulkan::GraphBindingInfo { return self().Info(); }
     auto Texture() const -> Option<vrento::texture::TextureViewRef> { return self().Texture(); }
-    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use) const
+    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use,
+             const vrento::vulkan::GraphBindingFrame&) const
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
         return self().Use(work, use);
     }
@@ -1261,9 +1315,9 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::GraphUploadedBufferBin
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
         return self().Release(work, family, next);
     }
-    auto Freeze(bool read_only) const -> Result<sync::Arc<dyn<vrento::vulkan::GraphBinding>>,
-                                                vrento::vulkan::GraphExecutionError> {
-        return self().Freeze(read_only);
+    auto Freeze(bool, vrento::vulkan::GraphBindingFrame&) const
+        -> vrento::vulkan::GraphBinding::FreezeResult {
+        return Ok(None());
     }
 };
 template<>
@@ -1271,35 +1325,29 @@ struct Impl<vrento::vulkan::GraphBinding, vrento::vulkan::GraphTextureBinding>
     : ImplBase<vrento::vulkan::GraphTextureBinding> {
     auto Info() const -> vrento::vulkan::GraphBindingInfo { return self().Info(); }
     auto Texture() const -> Option<vrento::texture::TextureViewRef> { return self().Texture(); }
-    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use) const
+    auto Use(vrento::texture::Submission& work, const vrento::vulkan::PassResourceUse& use,
+             const vrento::vulkan::GraphBindingFrame& frame) const
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
-        return self().Use(work, use);
+        return self().Use(work, use, frame);
     }
     auto Release(vrento::texture::Submission& work, rstd::uint32_t family,
                  const vrento::vulkan::PassResourceUse& next) const
         -> Result<empty, vrento::vulkan::GraphExecutionError> {
         return self().Release(work, family, next);
     }
-    auto Freeze(bool read_only) const -> Result<sync::Arc<dyn<vrento::vulkan::GraphBinding>>,
-                                                vrento::vulkan::GraphExecutionError> {
-        return self().Freeze(read_only);
+    auto Freeze(bool read_only, vrento::vulkan::GraphBindingFrame& frame) const
+        -> vrento::vulkan::GraphBinding::FreezeResult {
+        auto result = self().Freeze(read_only, frame);
+        if (result.is_err()) return Err(result.unwrap_err());
+        return Ok(None());
     }
 };
 } // namespace rstd
 namespace vrento::vulkan
 {
-auto GraphUploadedBufferBinding::Freeze(bool) const
-    -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError> {
-    return receipt_ ? Ok(rstd::sync::Arc<dyn<GraphBinding>>::make(GraphUploadedBufferBinding(
-                          session_, allocation_.clone(), *receipt_, writes_.clone())))
-                    : Ok(rstd::sync::Arc<dyn<GraphBinding>>::make(
-                          GraphUploadedBufferBinding(session_, allocation_.clone())));
-}
-auto GraphTextureBinding::Freeze(bool read_only) const
-    -> Result<rstd::sync::Arc<dyn<GraphBinding>>, GraphExecutionError> {
-    GraphTextureBinding snapshot(view_);
-    snapshot.frozen_   = true;
-    snapshot.revision_ = view_.valid() ? view_.texture().content_revision() : 0;
+auto GraphTextureBinding::Freeze(bool read_only, GraphBindingFrame& frame) const
+    -> Result<empty, GraphExecutionError> {
+    frame.revision_ = Some(view_.valid() ? view_.texture().content_revision() : 0);
     if (read_only) {
         auto native = rstd::any::downcast_ref<NativeTexture>(
             graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());
@@ -1311,8 +1359,8 @@ auto GraphTextureBinding::Freeze(bool read_only) const
                 {},
                 {},
                 vrento::vulkan::GraphExecutionCause::Texture(reserved.unwrap_err()) });
-        snapshot.reservation_ = Some(rstd::move(reserved).unwrap());
-    }
-    return Ok(rstd::sync::Arc<dyn<GraphBinding>>::make(rstd::move(snapshot)));
+        frame.reservation_ = Some(rstd::move(reserved).unwrap());
+    } else frame.reservation_ = None();
+    return Ok(empty {});
 }
 } // namespace vrento::vulkan
