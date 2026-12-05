@@ -628,12 +628,13 @@ inline bool writes(Access access) {
     return access == Access::ColorAttachment || access == Access::DepthAttachment ||
            access == Access::TransferDestination || access == Access::StorageWrite;
 }
-inline auto normalize_access(const TextureAccess& use) -> Result<Range, Error> {
-    if (! use.view.valid() || ! Count(use.stages) || (Count(use.stages) & ~Count(Stages::All)) ||
-        (use.discard && ! writes(use.access)))
+inline auto normalize_access(const TextureViewRef& view, Access access, Stages stages, bool discard,
+                             const Option<Range>& selection) -> Result<Range, Error> {
+    if (! view.valid() || ! Count(stages) || (Count(stages) & ~Count(Stages::All)) ||
+        (discard && ! writes(access)))
         return Err(Error { ErrorKind::Invalid });
     Usage required;
-    switch (use.access) {
+    switch (access) {
     case Access::Sampled: required = Usage::Sampled; break;
     case Access::ColorAttachment: required = Usage::ColorAttachment; break;
     case Access::DepthAttachment: required = Usage::DepthAttachment; break;
@@ -643,24 +644,27 @@ inline auto normalize_access(const TextureAccess& use) -> Result<Range, Error> {
     case Access::StorageWrite: required = Usage::Storage; break;
     default: return Err(Error { ErrorKind::Invalid });
     }
-    if (! has(use.view.texture().description().usage, required) ||
-        ((use.access == Access::Sampled || use.access == Access::StorageRead ||
-          use.access == Access::StorageWrite) &&
-         (Count(use.stages) & ~Count(Stages::Shaders))))
+    if (! has(view.texture().description().usage, required) ||
+        ((access == Access::Sampled || access == Access::StorageRead ||
+          access == Access::StorageWrite) &&
+         (Count(stages) & ~Count(Stages::Shaders))))
         return Err(Error { ErrorKind::Invalid });
-    auto range = use.range.is_some() ? *use.range : use.view.description().range;
+    auto range = selection.is_some() ? *selection : view.description().range;
     auto normalized =
-        normalize(use.view.texture().description(),
+        normalize(view.texture().description(),
                   { range.layer_count == 1 ? Dimension::D2 : Dimension::Array2D, range });
     if (normalized.is_err()) return Err(normalized.unwrap_err());
     range        = normalized.unwrap().range;
-    auto visible = use.view.description().range;
+    auto visible = view.description().range;
     if (range.aspect != visible.aspect || range.first_mip < visible.first_mip ||
         range.first_layer < visible.first_layer ||
         range.first_mip + range.mip_count > visible.first_mip + visible.mip_count ||
         range.first_layer + range.layer_count > visible.first_layer + visible.layer_count)
         return Err(Error { ErrorKind::Invalid });
     return Ok(range);
+}
+inline auto normalize_access(const TextureAccess& use) -> Result<Range, Error> {
+    return normalize_access(use.view, use.access, use.stages, use.discard, use.range);
 }
 inline auto validate_access(const TextureAccess& use) -> Result<Range, Error> {
     auto allowed = use.view.check_access(writes(use.access));

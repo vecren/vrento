@@ -716,8 +716,8 @@ struct OutputGate {
 };
 
 auto prepare_color_scope(vk::GraphicsScopeCache& cache, const vk::DeviceSession& session,
-                         const vrento::texture::TextureViewRef& view, vk::GraphAttachment attachment,
-                         bool inset = false)
+                         const vrento::texture::TextureViewRef& view,
+                         vk::GraphAttachment attachment, bool inset = false, bool compiled = true)
     -> Result<Arc<dyn<vk::PreparedGraphicsScope>>, vk::GraphExecutionError> {
     vk::PassExecutionInfo pass { .id = { 1 } };
     pass.graphics = Some(vk::GraphicsDescription { .color = Some(attachment),
@@ -732,7 +732,10 @@ auto prepare_color_scope(vk::GraphicsScopeCache& cache, const vk::DeviceSession&
     vk::GraphBindings bindings(layout);
     bindings.bind(pass.graphics->color->binding,
                   Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(view))).unwrap();
-    auto prepared = cache.Prepare(*pass.graphics, { session, bindings, {} });
+    const auto              plan = vk::detail::GraphicsScopePlan::compile(*pass.graphics);
+    vk::GraphPrepareContext context { session, bindings, {} };
+    if (compiled) context.builtin_scope = { &*pass.graphics, &plan };
+    auto prepared = cache.Prepare(*pass.graphics, context);
     if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err());
     return Ok(rstd::move(prepared).unwrap().take_ready());
 }
@@ -827,7 +830,13 @@ TEST(VulkanRenderer, GraphicsScopePoolRotationKeepsPixelsAndFrameInputs) {
             work.retain(rstd::move(scope));
             submitted[slot] = queue.Submit(rstd::move(work)).unwrap();
             published[slot] = pool.publish(rstd::move(write), submitted[slot]).unwrap();
-            EXPECT_TRUE(prepare_color_scope(cache, session, view, attachment).is_err());
+            auto prepared   = prepare_color_scope(cache, session, view, attachment).unwrap();
+            EXPECT_EQ(prepared->Info().framebuffer, info.framebuffer);
+            auto stale = queue.Begin().unwrap();
+            EXPECT_TRUE(stale.commands()
+                            ->UseTexture({ view, tex::Access::ColorAttachment, tex::Stages::Color })
+                            .is_err());
+            stale.discard();
         }
         if (! round) {
             EXPECT_EQ(pool.stats().pending, 3u);
@@ -854,6 +863,44 @@ TEST(VulkanRenderer, GraphicsScopePoolRotationKeepsPixelsAndFrameInputs) {
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 
+TEST(VulkanRenderer, GraphicsScopeHintsHandleNineScopesWithThreeAttachmentVariants) {
+    namespace tex = vrento::texture;
+    auto created  = vk::DeviceSession::create({ .validation = true });
+    if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
+    auto                   session     = created.unwrap();
+    auto                   queue       = vk::TextureContext::create(session).unwrap();
+    constexpr unsigned     scope_count = 9, variants = 3;
+    tex::TextureViewRef    views[variants][scope_count];
+    VkFramebuffer          framebuffers[variants][scope_count] {};
+    const tex::TextureDesc desc { .extent = { 4, 4 }, .usage = tex::Usage::ColorAttachment };
+    for (auto& set : views)
+        for (auto& view : set)
+            view = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+
+    vk::GraphicsScopeCache cache;
+    VkRenderPass           pass {};
+    for (unsigned frame {}; frame < 4 * variants; ++frame) {
+        const auto variant = frame % variants;
+        for (unsigned scope {}; scope < scope_count; ++scope) {
+            vk::GraphAttachment attachment { { scope + 1, 84 } };
+            auto                prepared =
+                prepare_color_scope(cache, session, views[variant][scope], attachment).unwrap();
+            auto info = prepared->Info();
+            if (! pass) pass = info.render_pass;
+            EXPECT_EQ(info.render_pass, pass);
+            auto& framebuffer = framebuffers[variant][scope];
+            if (frame < variants) {
+                for (const auto& set : framebuffers)
+                    for (auto prior : set) EXPECT_NE(info.framebuffer, prior);
+                framebuffer = info.framebuffer;
+            } else {
+                EXPECT_EQ(info.framebuffer, framebuffer);
+            }
+        }
+    }
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
 TEST(VulkanRenderer, GraphicsScopeCacheBoundsResidencyWithoutPinningViews) {
     namespace tex = vrento::texture;
     auto created = vk::DeviceSession::create({ .validation = true });
@@ -871,12 +918,17 @@ TEST(VulkanRenderer, GraphicsScopeCacheBoundsResidencyWithoutPinningViews) {
     for (unsigned i {}; i < 64; ++i) {
         desc.extent.width = 4 + i % 2;
         live.push(queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap());
-        auto temporary = prepare_color_scope(cache, session, live[usize(i)], attachment).unwrap();
+        // Churn the registry while leaving the compiled scope's hint intact.
+        auto temporary =
+            prepare_color_scope(cache, session, live[usize(i)], attachment, false, false).unwrap();
         EXPECT_NE(temporary->Info().framebuffer, original->Info().framebuffer);
     }
     auto recreated = prepare_color_scope(cache, session, view, attachment).unwrap();
     EXPECT_NE(recreated->Info().framebuffer, original->Info().framebuffer);
     EXPECT_EQ(recreated->Info().render_pass, original->Info().render_pass);
+    auto again = prepare_color_scope(cache, session, view, attachment).unwrap();
+    EXPECT_EQ(again->Info().framebuffer, recreated->Info().framebuffer);
+    again.reset();
     auto lifetime = tex::BackendAccess::ViewStorage(view).downgrade();
     view = {};
     EXPECT_FALSE(lifetime.expired());
@@ -884,6 +936,52 @@ TEST(VulkanRenderer, GraphicsScopeCacheBoundsResidencyWithoutPinningViews) {
     recreated.reset();
     EXPECT_TRUE(lifetime.expired());
     cache.collect();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
+TEST(VulkanRenderer, GraphicsScopeRegistryResetInvalidatesReusedSlots) {
+    namespace tex = vrento::texture;
+    using vrento::resource_registry::GraphicsScopeRegistry;
+    auto created = vk::DeviceSession::create({ .validation = true });
+    if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
+    auto                   session = created.unwrap();
+    auto                   queue   = vk::TextureContext::create(session).unwrap();
+    const tex::TextureDesc desc { .extent = { 4, 4 }, .usage = tex::Usage::ColorAttachment };
+    auto                  first = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+    auto                  other = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+    GraphicsScopeRegistry registry;
+    vk::RenderPassResourceDesc signature {
+        .color_initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .color_final_layout   = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .color_load_op        = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    };
+    auto ensure = [&](const tex::TextureViewRef& view, GraphicsScopeRegistry::Lookup lookup) {
+        auto native = vk::native_view(view).unwrap();
+        return registry
+            .TryEnsure(session.device(),
+                       signature,
+                       { 4, 4 },
+                       slice<tex::TextureViewRef>::from_raw_parts(&view, usize(1)),
+                       slice<VkImageView>::from_raw_parts(&native, usize(1)),
+                       nullptr,
+                       lookup)
+            .unwrap();
+    };
+    using enum GraphicsScopeRegistry::Lookup;
+    auto original = ensure(first, SlotHint);
+    registry.Reset(nullptr);
+
+    signature.color_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
+    auto replacement        = ensure(other, Key);
+    signature.color_load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    auto fresh              = ensure(first, SlotHint);
+    EXPECT_NE(**fresh.render_pass, **original.render_pass);
+    EXPECT_NE(**fresh.render_pass, **replacement.render_pass);
+    EXPECT_NE(**fresh.framebuffer, **original.framebuffer);
+    EXPECT_NE(**fresh.framebuffer, **replacement.framebuffer);
+    auto reused = ensure(first, SlotHint);
+    EXPECT_EQ(**reused.render_pass, **fresh.render_pass);
+    EXPECT_EQ(**reused.framebuffer, **fresh.framebuffer);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 

@@ -939,10 +939,13 @@ auto ImageUploadManager::RecordQueuedRegions(vvk::CommandBuffer&   command,
     -> Result<rstd::empty, BackendError> {
     if (! m_impl->pending || (*m_impl->pending)->regions.is_empty()) return Ok(rstd::empty {});
     auto& state = **m_impl->pending;
-    if (recorded.Valid() && (recorded.m_owner != this || ! Arc<RecordedImageUploads::State>::ptr_eq(
-                                                             *recorded.m_state, *m_impl->pending)))
-        return Err(BackendError { "record image upload"_Str,
-                                  BackendCause::State("foreign upload batch"_Str) });
+    if (recorded.Valid()) {
+        if (recorded.m_owner != this ||
+            ! Arc<RecordedImageUploads::State>::ptr_eq(*recorded.m_state, *m_impl->pending))
+            return Err(BackendError { "record image upload"_Str,
+                                      BackendCause::State("foreign upload batch"_Str) });
+        if (state.recorded_regions == state.regions.len()) return Ok(rstd::empty {});
+    }
     for (const auto& block : state.blocks) {
         auto flushed = block->Flush();
         if (flushed.is_err()) return Err(flushed.unwrap_err());

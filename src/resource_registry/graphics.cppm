@@ -741,60 +741,101 @@ private:
 
 namespace detail
 {
+struct GraphicsSlot {
+    unsigned index;
+    u64      generation;
+};
+
 // Clock eviction keeps hits cheap and leaves every slot available to a stable working set.
 template<class Key, class Value, unsigned Capacity, GraphicsEvent Evicted>
 class GraphicsWorkingSet {
+public:
     struct Entry {
-        Value    value;
-        unsigned slot;
-        bool     recent { true };
+        Key   key;
+        Value value;
     };
-    HashMap<Key, Entry> entries_;
-    Option<Key>         slots_[Capacity];
-    unsigned            next_ {};
+
+private:
+    struct Slot {
+        Option<Entry> entry;
+        u64           generation { 1 };
+        bool          recent {};
+
+        void release() {
+            entry = None();
+            if (++generation == u64()) ++generation;
+        }
+    };
+
+    HashMap<Key, unsigned> indices_;
+    Slot                   slots_[Capacity];
+    unsigned               next_ {};
 
     void advance() { next_ = (next_ + 1) % Capacity; }
 
 public:
-    auto get(const Key& key) -> const Value* {
-        auto found = entries_.get_mut(key);
-        if (! found) return nullptr;
-        (**found).recent = true;
-        return &(**found).value;
+    struct Found {
+        GraphicsSlot handle {};
+        const Value* value {};
+        explicit     operator bool() const { return value != nullptr; }
+    };
+
+    auto get(const Key& key) -> Found {
+        auto found = indices_.get(key);
+        if (! found) return {};
+        const auto index = **found;
+        auto&      slot  = slots_[index];
+        slot.recent      = true;
+        return { { index, slot.generation }, &slot.entry->value };
     }
 
-    void insert(Key key, Value value, GraphicsProbe* probe) {
-        if (entries_.len() == usize(Capacity)) {
-            while (true) {
-                auto oldest = entries_.get_mut(*slots_[next_]);
-                if (! (**oldest).recent) break;
-                (**oldest).recent = false;
+    auto resolve(GraphicsSlot handle) const -> const Entry* {
+        if (handle.index >= Capacity) return nullptr;
+        const auto& slot = slots_[handle.index];
+        if (! slot.entry || slot.generation != handle.generation) return nullptr;
+        return &*slot.entry;
+    }
+
+    void touch(GraphicsSlot handle) { slots_[handle.index].recent = true; }
+
+    auto insert(Key key, Value value, GraphicsProbe* probe) -> Found {
+        if (indices_.len() == usize(Capacity)) {
+            while (slots_[next_].recent) {
+                slots_[next_].recent = false;
                 advance();
             }
-            (void)entries_.remove(*slots_[next_]);
+            auto& oldest = slots_[next_];
+            (void)indices_.remove(oldest.entry->key);
+            oldest.release();
             GraphicsProbe::record(probe, Evicted);
         } else {
-            while (slots_[next_]) advance();
+            while (slots_[next_].entry) advance();
         }
-        slots_[next_] = Some(Key(key));
-        (void)entries_.insert(rstd::move(key), Entry { rstd::move(value), next_ });
+        auto& slot = slots_[next_];
+        (void)indices_.insert(Key(key), unsigned(next_));
+        slot.entry  = Some(Entry { rstd::move(key), rstd::move(value) });
+        slot.recent = true;
+        auto found  = Found { { next_, slot.generation }, &slot.entry->value };
         advance();
+        return found;
     }
 
     auto retain(auto keep) -> usize {
-        auto before = entries_.len();
-        entries_.retain([&](const Key&, Entry& entry) {
-            if (keep(entry.value)) return true;
-            slots_[entry.slot] = None();
+        const auto before = indices_.len();
+        indices_.retain([&](const Key&, unsigned& index) {
+            auto& slot = slots_[index];
+            if (keep(slot.entry->value)) return true;
+            slot.release();
             return false;
         });
-        return before - entries_.len();
+        return before - indices_.len();
     }
 
     auto clear() -> usize {
-        auto removed = entries_.len();
-        entries_.clear();
-        for (auto& slot : slots_) slot = None();
+        const auto removed = indices_.len();
+        indices_.clear();
+        for (auto& slot : slots_)
+            if (slot.entry) slot.release();
         next_ = 0;
         return removed;
     }
@@ -802,6 +843,11 @@ public:
 } // namespace detail
 
 class GraphicsScopeRegistry {
+    struct PassEntry {
+        Arc<vvk::RenderPass>   render_pass;
+        RenderPassResourceDesc desc;
+    };
+
     struct FramebufferEntry {
         Arc<vvk::Framebuffer>    framebuffer;
         Weak<texture::ViewState> views[3] { Weak<texture::ViewState>::make(),
@@ -810,12 +856,88 @@ class GraphicsScopeRegistry {
         unsigned                 count {};
     };
 
-    detail::GraphicsWorkingSet<RenderPassRuntimeKey, Arc<vvk::RenderPass>, 16,
-                               detail::GraphicsEvent::RenderPassEvicted> passes_;
-    detail::GraphicsWorkingSet<ScopeFramebufferKey, FramebufferEntry, 64,
-                               detail::GraphicsEvent::FramebufferEvicted> framebuffers_;
+    struct AttachmentMatch {
+        VkExtent2D      extent;
+        rstd::uintptr_t views[3] {};
+        VkImageView     native_views[3] {};
+        unsigned        count;
+
+        bool matches(const ScopeFramebufferKey& key, unsigned key_count) const {
+            if (count != key_count || extent.width != key.width || extent.height != key.height)
+                return false;
+            for (unsigned i {}; i < count; ++i)
+                if (views[i] != key.views[i] || native_views[i] != key.native_views[i])
+                    return false;
+            return true;
+        }
+    };
+
+    struct SlotHint {
+        rstd::uintptr_t      first_view;
+        detail::GraphicsSlot render_pass;
+        detail::GraphicsSlot framebuffer;
+    };
+
+    struct HintBucket {
+        static constexpr unsigned capacity = 4;
+        SlotHint                  entries[capacity] {};
+        unsigned                  next {};
+
+        void remember(SlotHint hint) {
+            entries[next] = hint;
+            next          = (next + 1) % capacity;
+        }
+    };
+
+    struct SlotMatch {
+        const PassEntry*        pass {};
+        const FramebufferEntry* framebuffer {};
+        explicit                operator bool() const { return pass != nullptr; }
+    };
+
+    using Passes       = detail::GraphicsWorkingSet<RenderPassRuntimeKey, PassEntry, 16,
+                                                    detail::GraphicsEvent::RenderPassEvicted>;
+    using Framebuffers = detail::GraphicsWorkingSet<ScopeFramebufferKey, FramebufferEntry, 64,
+                                                    detail::GraphicsEvent::FramebufferEvicted>;
+    // Keep several rotating attachment sets without scanning the whole working set.
+    static constexpr unsigned hint_bucket_bits = 5;
+
+    Passes       passes_;
+    Framebuffers framebuffers_;
+    HintBucket   hints_[1u << hint_bucket_bits];
+
+    auto BucketFor(const AttachmentMatch& attachments, const RenderPassResourceDesc& desc)
+        -> HintBucket& {
+        constexpr rstd::uint64_t mix  = 0x9e3779b97f4a7c15ULL;
+        auto                     hash = rstd::uint64_t(attachments.views[0]);
+        if (attachments.count > 1) hash ^= rstd::uint64_t(attachments.views[1]) * mix;
+        hash ^= rstd::uint64_t(desc.color_load_op) << 5;
+        return hints_[((hash ^ (hash >> 4)) * mix) >> (64 - hint_bucket_bits)];
+    }
+
+    auto FindHint(const HintBucket& bucket, const AttachmentMatch& attachments,
+                  const RenderPassResourceDesc& desc) -> SlotMatch {
+        for (const auto& hint : bucket.entries) {
+            if (hint.first_view != attachments.views[0]) continue;
+            auto framebuffer = framebuffers_.resolve(hint.framebuffer);
+            if (! framebuffer || ! attachments.matches(framebuffer->key, framebuffer->value.count))
+                continue;
+            auto pass = passes_.resolve(hint.render_pass);
+            if (! pass || pass->value.desc != desc) continue;
+            framebuffers_.touch(hint.framebuffer);
+            passes_.touch(hint.render_pass);
+            return { &pass->value, &framebuffer->value };
+        }
+        return {};
+    }
 
 public:
+    enum class Lookup
+    {
+        Key,
+        SlotHint
+    };
+
     struct Resources {
         Arc<vvk::RenderPass>   render_pass;
         Arc<vvk::Framebuffer> framebuffer;
@@ -823,16 +945,41 @@ public:
 
     auto TryEnsure(const Device& device, const RenderPassResourceDesc& desc, VkExtent2D extent,
                    slice<texture::TextureViewRef> views, slice<VkImageView> native_views,
-                   detail::GraphicsProbe* probe) -> Result<Resources, resource::ResourceError> {
+                   detail::GraphicsProbe* probe, Lookup lookup = Lookup::Key)
+        -> Result<Resources, resource::ResourceError> {
         if (views.is_empty() || views.len() > usize(3) || views.len() != native_views.len())
             return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::InvalidUse,
                                                   .message = "invalid scope attachments"_Str });
+
+        AttachmentMatch attachments { .extent = extent,
+                                      .count  = unsigned(views.len().to_primitive()) };
+        for (unsigned i {}; i < attachments.count; ++i) {
+            const auto& owner           = texture::BackendAccess::ViewStorage(views[usize(i)]);
+            attachments.views[i]        = reinterpret_cast<rstd::uintptr_t>(&*owner);
+            attachments.native_views[i] = native_views[usize(i)];
+        }
+
+        HintBucket* bucket {};
+        if (lookup == Lookup::SlotHint) {
+            auto span = detail::GraphicsProbe::span(probe, detail::GraphicsWork::ScopeSlotLookup);
+            bucket    = &BucketFor(attachments, desc);
+            auto hit  = FindHint(*bucket, attachments, desc);
+            if (hit) {
+                detail::GraphicsProbe::record(probe, detail::GraphicsEvent::ScopeSlotHit);
+                return Ok(Resources { hit.pass->render_pass.clone(),
+                                      hit.framebuffer->framebuffer.clone() });
+            }
+            detail::GraphicsProbe::record(probe, detail::GraphicsEvent::ScopeSlotMiss);
+        }
+
         auto pass = TryEnsureRenderPass(device, desc, probe);
         if (pass.is_err()) return Err(rstd::move(pass).unwrap_err());
-        auto framebuffer = TryEnsureFramebuffer(device, ***pass, desc, extent, views,
-                                                native_views, probe);
+        auto framebuffer = TryEnsureFramebuffer(
+            device, **pass->value->render_pass, desc, attachments, views, native_views, probe);
         if (framebuffer.is_err()) return Err(rstd::move(framebuffer).unwrap_err());
-        return Ok(Resources { rstd::move(pass).unwrap(), rstd::move(framebuffer).unwrap() });
+        if (bucket) bucket->remember({ attachments.views[0], pass->handle, framebuffer->handle });
+        return Ok(Resources { pass->value->render_pass.clone(),
+                              framebuffer->value->framebuffer.clone() });
     }
 
     void PruneExpired(detail::GraphicsProbe* probe) {
@@ -853,7 +1000,7 @@ public:
 private:
     auto TryEnsureRenderPass(const Device& device, const RenderPassResourceDesc& desc,
                              detail::GraphicsProbe* probe)
-        -> Result<Arc<vvk::RenderPass>, resource::ResourceError> {
+        -> Result<Passes::Found, resource::ResourceError> {
         using enum detail::GraphicsEvent;
         if (RenderPassRegistry::LoadsUndefinedAttachment(desc))
             return Err(RenderPassRegistry::InvalidLoad());
@@ -864,47 +1011,48 @@ private:
         auto found  = passes_.get(key);
         (void)lookup.finish();
         detail::GraphicsProbe::record(probe, found ? RenderPassHit : RenderPassMiss);
-        if (found) return Ok(found->clone());
+        if (found) return Ok(rstd::move(found));
         auto created = RenderPassRegistry::CreateRenderPass(device, desc, probe);
         if (created.is_err()) return Err(rstd::move(created).unwrap_err());
         auto store = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassStore);
-        auto shared = Arc<vvk::RenderPass>::make(rstd::move(created).unwrap());
-        passes_.insert(key, shared.clone(), probe);
-        return Ok(rstd::move(shared));
+        auto entry = PassEntry { Arc<vvk::RenderPass>::make(rstd::move(created).unwrap()), desc };
+        return Ok(passes_.insert(key, rstd::move(entry), probe));
     }
 
     auto TryEnsureFramebuffer(const Device& device, VkRenderPass pass,
-                              const RenderPassResourceDesc& desc, VkExtent2D extent,
+                              const RenderPassResourceDesc&  desc,
+                              const AttachmentMatch&         attachments,
                               slice<texture::TextureViewRef> views, slice<VkImageView> native_views,
                               detail::GraphicsProbe* probe)
-        -> Result<Arc<vvk::Framebuffer>, resource::ResourceError> {
+        -> Result<Framebuffers::Found, resource::ResourceError> {
         using enum detail::GraphicsEvent;
         auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferKey);
         // The single subpass and its dependency are fixed; layouts and load/store may differ.
-        auto key = ScopeFramebufferKey { MakePipelinePassSignature(desc), extent.width, extent.height };
-        for (usize i {}; i < views.len(); ++i) {
-            const auto& owner = texture::BackendAccess::ViewStorage(views[i]);
-            key.views[i.to_primitive()] = reinterpret_cast<rstd::uintptr_t>(&*owner);
-            key.native_views[i.to_primitive()] = native_views[i];
+        auto key = ScopeFramebufferKey { MakePipelinePassSignature(desc),
+                                         attachments.extent.width,
+                                         attachments.extent.height };
+        for (unsigned i {}; i < attachments.count; ++i) {
+            key.views[i]        = attachments.views[i];
+            key.native_views[i] = attachments.native_views[i];
         }
         (void)key_work.finish();
         auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferLookup);
         auto found  = framebuffers_.get(key);
         (void)lookup.finish();
         detail::GraphicsProbe::record(probe, found ? FramebufferHit : FramebufferMiss);
-        if (found) return Ok(found->framebuffer.clone());
-        auto created = FramebufferRegistry::CreateFramebuffer(device, pass, extent, 1,
-                                                              native_views, probe);
+        if (found) return Ok(rstd::move(found));
+        auto created = FramebufferRegistry::CreateFramebuffer(
+            device, pass, attachments.extent, 1, native_views, probe);
         if (created.is_err()) return Err(rstd::move(created).unwrap_err());
         auto store = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferStore);
-        auto shared = Arc<vvk::Framebuffer>::make(rstd::move(created).unwrap());
-        auto entry  = FramebufferEntry { .framebuffer = shared.clone(),
-                                         .count = unsigned(views.len().to_primitive()) };
+        auto entry = FramebufferEntry {
+            .framebuffer = Arc<vvk::Framebuffer>::make(rstd::move(created).unwrap()),
+            .count       = attachments.count,
+        };
         // Weak references keep the keyed allocations distinct without pinning views or leases.
         for (usize i {}; i < views.len(); ++i)
             entry.views[i.to_primitive()] = texture::BackendAccess::ViewStorage(views[i]).downgrade();
-        framebuffers_.insert(key, rstd::move(entry), probe);
-        return Ok(rstd::move(shared));
+        return Ok(framebuffers_.insert(key, rstd::move(entry), probe));
     }
 };
 

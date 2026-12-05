@@ -12,6 +12,16 @@ using namespace rstd::prelude;
 export namespace vrento::vulkan
 {
 namespace graph_texture = vrento::texture;
+struct GraphBinding;
+class GraphTextureBinding;
+namespace detail
+{
+struct CompiledResourceUse {
+    GraphIndex                 index;
+    graph_texture::AccessState target;
+};
+inline auto builtin_texture_binding(ref<dyn<GraphBinding>>) -> const GraphTextureBinding*;
+} // namespace detail
 struct GraphBindingInfo {
     GraphResourceKind       kind;
     graph_texture::Identity identity;
@@ -21,8 +31,10 @@ struct GraphBindingInfo {
 };
 class GraphBindingFrame {
     friend class GraphTextureBinding;
+    friend class GraphBindings;
     Option<graph_texture::Serial>                  revision_;
     Option<rstd::sync::Arc<TextureReadReservation>> reservation_;
+    const NativeTexture*                            native_ {};
 };
 struct GraphBinding {
     using Trait        = GraphBinding;
@@ -62,6 +74,7 @@ class GraphBindings {
     struct Entry {
         Option<rstd::sync::Arc<dyn<GraphBinding>>> binding;
         GraphBindingFrame                         frame;
+        const GraphTextureBinding*                 texture {};
     };
     GraphBindingLayout layout_;
     Vec<Entry>         entries_;
@@ -71,6 +84,14 @@ class GraphBindings {
     Option<resource_registry::PhysicalBindingKey>    unique_physical_;
 
     friend class TextureOutput;
+    friend auto record_pass_access(const DeviceSession&, const PassExecutionInfo&,
+                                   const GraphBindings&, graph_texture::Submission&,
+                                   Option<slice<detail::CompiledResourceUse>>)
+        -> Result<empty, GraphExecutionError>;
+    auto use_compiled(const DeviceSession&, graph_texture::Submission&, TextureRecording*&,
+                      const PassResourceUse&, graph_texture::AccessState, PassId) const
+        -> Result<empty, GraphExecutionError>;
+
     auto add_unique_physical(resource_registry::PhysicalBindingKey key) -> Option<usize> {
         if (! physical_layout_ || unique_physical_) return None();
         unique_physical_ = Some(resource_registry::PhysicalBindingKey(key));
@@ -284,7 +305,15 @@ public:
                 if (! error.pass.value) error.pass = version.first_pass;
                 return Err(rstd::move(error));
             }
-            if (frozen->is_some()) entry = frozen.unwrap();
+            auto& selected = entries[i].texture;
+            if (frozen->is_some()) {
+                entry    = frozen.unwrap();
+                selected = nullptr;
+            } else {
+                selected = entries[i].frame.native_
+                               ? detail::builtin_texture_binding((*entry).deref())
+                               : nullptr;
+            }
         }
         physical_layout_ = None();
         physical_slots_  = {};
@@ -325,6 +354,29 @@ inline auto graph_texture_access(const PassResourceUse& use) -> Option<graph_tex
 }
 class GraphTextureBinding {
     graph_texture::TextureViewRef view_;
+    friend class GraphBindings;
+
+    auto range(const PassResourceUse& use) const -> graph_texture::Range {
+        const auto& base = view_.description().range;
+        return { use.range.aspect == 1 ? graph_texture::Aspect::Color
+                                       : graph_texture::Aspect::Depth,
+                 base.first_mip + use.range.first_mip,
+                 use.range.mip_count,
+                 base.first_layer + use.range.first_layer,
+                 use.range.layer_count };
+    }
+    auto revision_matches(const PassResourceUse& use, const GraphBindingFrame& frame) const
+        -> bool {
+        return ! frame.revision_ || use.access != GraphAccess::Read || use.version != 0 ||
+               *frame.revision_ == view_.texture().content_revision();
+    }
+    static auto access_error(const PassResourceUse& use, graph_texture::Error error)
+        -> GraphExecutionError {
+        return { GraphExecutionStage::Access,
+                 {},
+                 use.resource,
+                 GraphExecutionCause::Texture(rstd::move(error)) };
+    }
 
 public:
     explicit GraphTextureBinding(graph_texture::TextureViewRef view): view_(rstd::move(view)) {}
@@ -338,28 +390,16 @@ public:
         auto access = graph_texture_access(next);
         if (! access)
             return Err(GraphExecutionError { GraphExecutionStage::Access, {}, next.resource });
-        const auto& base   = view_.description().range;
-        auto        result = release_texture(
-            work,
-            native->session,
-            { view_,
-              *access,
-              graph_stages(next.stages),
-              false,
-              Some(graph_texture::Range { next.range.aspect == 1 ? graph_texture::Aspect::Color
-                                                                 : graph_texture::Aspect::Depth,
-                                          base.first_mip + next.range.first_mip,
-                                          next.range.mip_count,
-                                          base.first_layer + next.range.first_layer,
-                                          next.range.layer_count }),
-              next.access == GraphAccess::Read },
-            family);
-        if (result.is_err())
-            return Err(GraphExecutionError {
-                GraphExecutionStage::Access,
-                {},
-                next.resource,
-                vrento::vulkan::GraphExecutionCause::Texture(result.unwrap_err()) });
+        auto result = release_texture(work,
+                                      native->session,
+                                      { view_,
+                                        *access,
+                                        graph_stages(next.stages),
+                                        false,
+                                        Some(range(next)),
+                                        next.access == GraphAccess::Read },
+                                      family);
+        if (result.is_err()) return Err(access_error(next, result.unwrap_err()));
         return Ok(empty {});
     }
     auto Info() const -> GraphBindingInfo {
@@ -379,47 +419,67 @@ public:
     auto Use(graph_texture::Submission& work, const PassResourceUse& use,
              const GraphBindingFrame& frame) const
         -> Result<empty, GraphExecutionError> {
-        if (frame.revision_ && use.access == GraphAccess::Read && use.version == 0 &&
-            *frame.revision_ != view_.texture().content_revision())
+        if (! revision_matches(use, frame))
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, use.resource });
         if (frame.reservation_) {
             auto native = rstd::any::downcast_ref<NativeTexture>(
                 graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());
             auto attached =
                 attach_prepared_texture_read(work, native.unwrap()->session, *frame.reservation_);
-            if (attached.is_err())
-                return Err(GraphExecutionError {
-                    GraphExecutionStage::Access,
-                    {},
-                    use.resource,
-                    vrento::vulkan::GraphExecutionCause::Texture(attached.unwrap_err()) });
+            if (attached.is_err()) return Err(access_error(use, attached.unwrap_err()));
         }
         auto resolved = graph_texture_access(use);
         if (! resolved)
             return Err(GraphExecutionError { GraphExecutionStage::Access, {}, use.resource });
-        auto        access = *resolved;
-        const auto& base   = view_.description().range;
-        auto        used   = work.commands()->UseTexture(
-            { view_,
-              access,
-              graph_stages(use.stages),
-              false,
-              Some(graph_texture::Range { use.range.aspect == 1 ? graph_texture::Aspect::Color
-                                                                : graph_texture::Aspect::Depth,
-                                          base.first_mip + use.range.first_mip,
-                                          use.range.mip_count,
-                                          base.first_layer + use.range.first_layer,
-                                          use.range.layer_count }),
-              use.access == GraphAccess::Read });
-        if (used.is_err())
-            return Err(GraphExecutionError {
-                GraphExecutionStage::Access,
-                {},
-                use.resource,
-                vrento::vulkan::GraphExecutionCause::Texture(used.unwrap_err()) });
+        auto used = work.commands()->UseTexture({ view_,
+                                                  *resolved,
+                                                  graph_stages(use.stages),
+                                                  false,
+                                                  Some(range(use)),
+                                                  use.access == GraphAccess::Read });
+        if (used.is_err()) return Err(access_error(use, used.unwrap_err()));
         return Ok(empty {});
     }
 };
+inline auto detail::builtin_texture_binding(ref<dyn<GraphBinding>> binding)
+    -> const GraphTextureBinding* {
+    if (binding.concrete_type_id() != rstd::any::TypeId::of<GraphTextureBinding>()) return nullptr;
+    return static_cast<const GraphTextureBinding*>(binding.as_raw_ptr());
+}
+inline auto GraphBindings::use_compiled(const DeviceSession&       session,
+                                        graph_texture::Submission& work,
+                                        TextureRecording*& recorder, const PassResourceUse& access,
+                                        graph_texture::AccessState target, PassId pass) const
+    -> Result<empty, GraphExecutionError> {
+    const auto& entry = entries_[usize(access.binding.index)];
+    if (! entry.texture || target.access == graph_texture::Access::Undefined) {
+        // A custom callback has access to the submission; do not borrow its recorder across it.
+        recorder = nullptr;
+        return use(work, access, pass);
+    }
+    const auto& binding = *entry.texture;
+    const auto& frame   = entry.frame;
+    if (! binding.revision_matches(access, frame))
+        return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, access.resource });
+    if (! recorder) {
+        auto resolved = texture_recording(work, session);
+        if (resolved.is_err())
+            return Err(GraphTextureBinding::access_error(access, resolved.unwrap_err()));
+        recorder = &**resolved;
+    }
+    if (frame.reservation_) {
+        auto attached = attach_prepared_texture_read(*recorder, *frame.reservation_);
+        if (attached.is_err())
+            return Err(GraphTextureBinding::access_error(access, attached.unwrap_err()));
+    }
+    auto used = recorder->record_graph_access(binding.view_,
+                                              *frame.native_,
+                                              target,
+                                              binding.range(access),
+                                              access.access == GraphAccess::Read);
+    if (used.is_err()) return Err(GraphTextureBinding::access_error(access, used.unwrap_err()));
+    return Ok(empty {});
+}
 // BufferManager owns barriers; published writes are restricted to their submission.
 class GraphUploadedBufferBinding {
     DeviceSession                      session_;
@@ -712,27 +772,34 @@ public:
         return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
     }
 };
-inline auto record_pass_access(const PassExecutionInfo& pass, const GraphBindings& bindings,
-                               graph_texture::Submission& work,
-                               Option<slice<GraphIndex>>  order = None())
+inline auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& pass,
+                               const GraphBindings& bindings, graph_texture::Submission& work,
+                               Option<slice<detail::CompiledResourceUse>> order = None())
     -> Result<empty, GraphExecutionError> {
-    auto* probe      = detail::GraphProbe::current();
-    auto  access     = detail::GraphProbe::span(probe, detail::GraphWork::PassAccess);
-    auto  record_use = [&](const PassResourceUse& use) -> Result<empty, GraphExecutionError> {
+    auto* probe       = detail::GraphProbe::current();
+    auto  access      = detail::GraphProbe::span(probe, detail::GraphWork::PassAccess);
+    auto  observe_use = [&] {
         if (probe) probe->count(detail::GraphEvent::PhysicalUses);
-        auto binding_use = detail::GraphProbe::span(probe, detail::GraphWork::BindingUse);
-        return bindings.use(work, use, pass.id);
+        return detail::GraphProbe::span(probe, detail::GraphWork::BindingUse);
     };
     if (order) {
-        for (auto index : *order) {
-            auto used = record_use(pass.uses[usize(index)]);
+        TextureRecording* recorder {};
+        for (const auto& compiled : *order) {
+            auto binding_use = observe_use();
+            auto used        = bindings.use_compiled(session,
+                                                     work,
+                                                     recorder,
+                                                     pass.uses[usize(compiled.index)],
+                                                     compiled.target,
+                                                     pass.id);
             if (used.is_err()) return Err(used.unwrap_err());
         }
     } else {
         for (unsigned writing {}; writing < 2; ++writing)
             for (const auto& use : pass.uses) {
                 if ((use.access == GraphAccess::Write) != bool(writing)) continue;
-                auto used = record_use(use);
+                auto binding_use = observe_use();
+                auto used        = bindings.use(work, use, pass.id);
                 if (used.is_err()) return Err(used.unwrap_err());
             }
     }
@@ -744,7 +811,7 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
                                  const Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>& scope,
                                  graph_texture::Submission& work, bool enter = true,
                                  bool leave = true, bool access = true,
-                                 Option<slice<GraphIndex>> access_order = None(),
+                                 Option<slice<detail::CompiledResourceUse>> access_order = None(),
                                  const Option<rstd::sync::Arc<ExecutionCounters>>& counters = {})
     -> Result<empty, GraphExecutionError> {
     auto fail = [&](GraphExecutionError error) -> Result<empty, GraphExecutionError> {
@@ -767,7 +834,7 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
          ! (queue.flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT))))
         return fail(GraphExecutionError { GraphExecutionStage::Unsupported });
     if (access) {
-        auto accessed = record_pass_access(pass, bindings, work, access_order);
+        auto accessed = record_pass_access(session, pass, bindings, work, access_order);
         if (accessed.is_err()) return fail(accessed.unwrap_err());
     }
     GraphRecordContext context { session, bindings, pass, work, scope.clone() };
@@ -930,11 +997,11 @@ class PreparedGraphProgram {
         // Only merged groups need an override of the declared graphics description.
         Vec<ScopeGroup> groups;
         Vec<usize>      use_offsets;
-        Vec<GraphIndex> use_order;
+        Vec<detail::CompiledResourceUse> use_order;
         Vec<detail::GraphicsScopePlan> scope_plans;
         Vec<GraphIndex>                scope_by_pass;
 
-        auto accesses(usize slot) const -> slice<GraphIndex> {
+        auto accesses(usize slot) const -> slice<detail::CompiledResourceUse> {
             auto first = use_offsets[slot];
             return use_order.as_slice().subslice(first, use_offsets[slot + usize(1)] - first);
         }
@@ -982,9 +1049,14 @@ class PreparedGraphProgram {
             const auto& pass = passes[i];
             execution.use_offsets.push(execution.use_order.len());
             for (unsigned writing {}; writing < 2; ++writing)
-                for (usize use {}; use < pass.uses.len(); ++use)
-                    if ((pass.uses[use].access == GraphAccess::Write) == bool(writing))
-                        execution.use_order.push(GraphIndex(use.to_primitive()));
+                for (usize index {}; index < pass.uses.len(); ++index) {
+                    const auto& use = pass.uses[index];
+                    if ((use.access == GraphAccess::Write) != bool(writing)) continue;
+                    execution.use_order.push(
+                        { GraphIndex(index.to_primitive()),
+                          { graph_texture_access(use).unwrap_or(graph_texture::Access::Undefined),
+                            graph_stages(use.stages) } });
+                }
             if (! pass.graphics) continue;
             if (execution.scope_by_pass.is_empty())
                 execution.scope_by_pass.resize(passes.len(), fg::invalid_index);
@@ -1026,7 +1098,7 @@ class PreparedGraphProgram {
               plan(graph.frame_graph().inspect()),
               bindings(rstd::move(resources)) {}
 
-        auto access_order(usize slot) const -> Option<slice<GraphIndex>> {
+        auto access_order(usize slot) const -> Option<slice<detail::CompiledResourceUse>> {
             return execution ? Some((*execution)->accesses(slot)) : None();
         }
         auto singleton_group(usize position) const -> const PreparedGroup* {
@@ -1265,8 +1337,8 @@ public:
                 for (usize index = first; index <= last; ++index) {
                     auto        slot = usize(data_->plan.order[index]);
                     const auto& pass = data_->graph.passes()[slot];
-                    auto        accessed =
-                        record_pass_access(pass, data_->bindings, work, data_->access_order(slot));
+                    auto        accessed = record_pass_access(
+                        data_->session, pass, data_->bindings, work, data_->access_order(slot));
                     if (accessed.is_err()) {
                         auto error = accessed.unwrap_err();
                         error.pass = pass.id;
@@ -1348,11 +1420,15 @@ namespace vrento::vulkan
 auto GraphTextureBinding::Freeze(bool read_only, GraphBindingFrame& frame) const
     -> Result<empty, GraphExecutionError> {
     frame.revision_ = Some(view_.valid() ? view_.texture().content_revision() : 0);
-    if (read_only) {
+    frame.native_   = nullptr;
+    if (view_.valid()) {
         auto native = rstd::any::downcast_ref<NativeTexture>(
             graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());
-        if (native.is_none()) return Err(GraphExecutionError { GraphExecutionStage::Device });
-        auto reserved = reserve_texture_read(native.unwrap()->session, view_);
+        if (native) frame.native_ = &**native;
+    }
+    if (read_only) {
+        if (! frame.native_) return Err(GraphExecutionError { GraphExecutionStage::Device });
+        auto reserved = reserve_texture_read(frame.native_->session, view_);
         if (reserved.is_err())
             return Err(GraphExecutionError {
                 GraphExecutionStage::Binding,
@@ -1360,7 +1436,8 @@ auto GraphTextureBinding::Freeze(bool read_only, GraphBindingFrame& frame) const
                 {},
                 vrento::vulkan::GraphExecutionCause::Texture(reserved.unwrap_err()) });
         frame.reservation_ = Some(rstd::move(reserved).unwrap());
-    } else frame.reservation_ = None();
+    } else
+        frame.reservation_ = None();
     return Ok(empty {});
 }
 } // namespace vrento::vulkan

@@ -101,6 +101,10 @@ struct ScopeCalls {
     bool                       pending {}, rewrite_second_clear {};
     Vec<rstd::array<float, 4>> clear_colors;
 };
+struct RecordingTextureBinding {
+    vk::GraphTextureBinding                   texture;
+    rstd::sync::Arc<Vec<vk::PassResourceUse>> calls;
+};
 struct CountingScopes {
     rstd::sync::Arc<ScopeCalls> calls;
     vk::GraphicsScopeCache      cache;
@@ -126,6 +130,28 @@ struct CountingScopes {
 } // namespace vrento_test::graph_vulkan
 namespace rstd
 {
+
+template<>
+struct Impl<vk::GraphBinding, vrento_test::graph_vulkan::RecordingTextureBinding>
+    : ImplBase<vrento_test::graph_vulkan::RecordingTextureBinding> {
+    auto Info() const -> vk::GraphBindingInfo { return self().texture.Info(); }
+    auto Texture() const -> Option<tex::TextureViewRef> { return self().texture.Texture(); }
+    auto Use(tex::Submission& work, const vk::PassResourceUse& use,
+             const vk::GraphBindingFrame& frame) const -> Result<empty, vk::GraphExecutionError> {
+        self().calls->push(vk::PassResourceUse(use));
+        return self().texture.Use(work, use, frame);
+    }
+    auto Freeze(bool read_only, vk::GraphBindingFrame& frame) const
+        -> vk::GraphBinding::FreezeResult {
+        auto frozen = self().texture.Freeze(read_only, frame);
+        if (frozen.is_err()) return Err(frozen.unwrap_err());
+        return Ok(None());
+    }
+    auto Release(tex::Submission& work, rstd::uint32_t family,
+                 const vk::PassResourceUse& next) const -> Result<empty, vk::GraphExecutionError> {
+        return self().texture.Release(work, family, next);
+    }
+};
 
 template<>
 struct Impl<vk::GraphicsScopeBackend, vrento_test::graph_vulkan::CountingScopes>
@@ -1184,9 +1210,12 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
                       tex::Usage::TransferDestination;
         auto source = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
         auto target = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+        auto uses   = Arc<Vec<vk::PassResourceUse>>::make();
         vrento_test::BindingSources bindings;
         bindings.add(input_id, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(source)));
-        bindings.add(output_id, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(target)));
+        bindings.add(output_id,
+                     Arc<dyn<vk::GraphBinding>>::make(RecordingTextureBinding {
+                         vk::GraphTextureBinding(target), uses.clone() }));
         auto calls = Arc<ScopeCalls>::make(
             ScopeCalls { .pending = pending, .rewrite_second_clear = expected_clear == Blue });
         auto work  = queue.Begin().unwrap();
@@ -1213,8 +1242,15 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         if (expected_scopes == 1)
             EXPECT_EQ(program.record_batch(usize(), work).unwrap_err().stage,
                       vk::GraphExecutionStage::Unsupported);
+        EXPECT_TRUE(uses->is_empty());
         program.record(work).unwrap();
+        ASSERT_EQ(uses->len(), usize(1));
+        EXPECT_EQ((*uses)[usize()].resource, output_id);
+        EXPECT_EQ((*uses)[usize()].access, vk::GraphAccess::Write);
+        EXPECT_EQ((*uses)[usize()].usage, vk::PassUsage::Transfer);
         if (pending) program.record_batch(usize(2), work).unwrap();
+        ASSERT_EQ(uses->len(), usize(1 + unsigned(pending)));
+        if (pending) EXPECT_EQ((*uses)[usize(1)], (*uses)[usize()]);
         queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
         auto pixels = vrento_test::texture_vulkan::read(queue, target, 0, 0);
         ASSERT_EQ(pixels.len(), usize(size * size * 4));

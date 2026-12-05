@@ -23,6 +23,7 @@ enum class GraphicsWork
     FramebufferCreate,
     FramebufferStore,
     ScopeResult,
+    ScopeSlotLookup,
     Count,
 };
 
@@ -31,6 +32,7 @@ enum class GraphicsEvent
     ScopeAttempt,
     ScopeReady,
     AttachmentsResolved,
+    // Key lookups only; direct slot lookups have their own counters.
     RenderPassHit,
     RenderPassMiss,
     FramebufferHit,
@@ -40,6 +42,8 @@ enum class GraphicsEvent
     FramebufferExpired,
     RenderPassReset,
     FramebufferReset,
+    ScopeSlotHit,
+    ScopeSlotMiss,
     Count,
 };
 
@@ -49,14 +53,15 @@ class GraphicsProbe {
         "scope.attachments"_str,  "render_pass.key"_str,    "render_pass.lookup"_str,
         "render_pass.create"_str, "render_pass.store"_str,  "framebuffer.key"_str,
         "framebuffer.lookup"_str, "framebuffer.create"_str, "framebuffer.store"_str,
-        "scope.result"_str,
+        "scope.result"_str,       "scope.slot_lookup"_str,
     };
     static_assert(sizeof(labels_) / sizeof(labels_[0]) == unsigned(GraphicsWork::Count));
     static constexpr ref<str> event_labels_[] {
         "scope.attempt"_str,       "scope.ready"_str,       "attachments.resolved"_str,
-        "render_pass.hit"_str,     "render_pass.miss"_str,   "framebuffer.hit"_str,
-        "framebuffer.miss"_str,    "render_pass.evict"_str,  "framebuffer.evict"_str,
+        "render_pass.hit"_str,     "render_pass.miss"_str,  "framebuffer.hit"_str,
+        "framebuffer.miss"_str,    "render_pass.evict"_str, "framebuffer.evict"_str,
         "framebuffer.expired"_str, "render_pass.reset"_str, "framebuffer.reset"_str,
+        "scope.slot_hit"_str,      "scope.slot_miss"_str,
     };
     static_assert(sizeof(event_labels_) / sizeof(event_labels_[0]) == unsigned(GraphicsEvent::Count));
 

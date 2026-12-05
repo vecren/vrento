@@ -5,6 +5,7 @@ import :resource_registry.graphics_probe;
 import rstd;
 
 using namespace rstd::prelude;
+using vrento::resource_registry::GraphicsScopeRegistry;
 using vrento::resource_registry::detail::GraphicsEvent;
 using vrento::resource_registry::detail::GraphicsProbe;
 using vrento::resource_registry::detail::GraphicsWork;
@@ -23,10 +24,11 @@ struct GraphicsScopeResources {
 class GraphicsScopeCache {
     Option<DeviceSession>                   session_;
     Option<TextureContext>                  view_device_;
-    resource_registry::GraphicsScopeRegistry registry_;
+    GraphicsScopeRegistry                   registry_;
     Option<Box<GraphicsProbe>>              probe_;
     unsigned                                prepares_since_collect_ {};
-    auto prepare(const GraphPrepareContext&, const detail::GraphicsScopePlan&)
+    auto prepare(const GraphPrepareContext&, const detail::GraphicsScopePlan&,
+                 GraphicsScopeRegistry::Lookup)
         -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
                   GraphExecutionError>;
     void prune(GraphicsProbe* probe, GraphicsWork work) {
@@ -74,11 +76,14 @@ auto GraphicsScopeCache::Prepare(const GraphicsDescription& description,
               GraphExecutionError> {
     const auto& compiled = context.builtin_scope;
     if (compiled.description == &description && compiled.plan)
-        return prepare(context, *compiled.plan);
-    return prepare(context, detail::GraphicsScopePlan::compile(description));
+        return prepare(context, *compiled.plan, GraphicsScopeRegistry::Lookup::SlotHint);
+    return prepare(context,
+                   detail::GraphicsScopePlan::compile(description),
+                   GraphicsScopeRegistry::Lookup::Key);
 }
 auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
-                                 const detail::GraphicsScopePlan& plan)
+                                 const detail::GraphicsScopePlan& plan,
+                                 GraphicsScopeRegistry::Lookup    lookup)
     -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
               GraphExecutionError> {
     GraphicsProbe* probe {};
@@ -181,10 +186,14 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
     (void)attachments.finish();
     auto count = usize(info.clear_count);
     GraphicsProbe::record(probe, GraphicsEvent::AttachmentsResolved, count);
-    auto target = registry_.TryEnsure(
-        context.session.device(), info.signature, info.extent,
-        slice<texture::TextureViewRef>::from_raw_parts(views.data(), count),
-        slice<VkImageView>::from_raw_parts(native_views.data(), count), probe);
+    auto target =
+        registry_.TryEnsure(context.session.device(),
+                            info.signature,
+                            info.extent,
+                            slice<texture::TextureViewRef>::from_raw_parts(views.data(), count),
+                            slice<VkImageView>::from_raw_parts(native_views.data(), count),
+                            probe,
+                            lookup);
     if (target.is_err()) {
         if (context.session.lost()) {
             prune(probe, GraphicsWork::Prune);
