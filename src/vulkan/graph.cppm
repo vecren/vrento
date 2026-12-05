@@ -8,8 +8,6 @@ import :vulkan.graph_probe;
 import rstd;
 
 using namespace rstd::prelude;
-using rstd::collections::HashMap;
-using rstd::collections::HashSet;
 
 export namespace vrento::vulkan
 {
@@ -66,101 +64,29 @@ class GraphBindings {
         -> resource_registry::PhysicalBindingKey {
         return { info.kind == GraphResourceKind::Buffer, info.identity.resource };
     }
-    auto classify_physical(slice<GraphBindingRequirement>               resources,
-                           slice<resource_registry::PhysicalBindingKey> physical) const
-        -> Result<Vec<bool>, GraphExecutionError> {
+    auto physical_writes(slice<resource_registry::PhysicalBindingKey> physical) const -> Vec<bool> {
         const auto versions = layout_.versions();
         Vec<bool>  written;
         written.resize(versions.len(), false);
-        constexpr auto end   = fg::invalid_index;
-        auto           error = [&](usize i) {
-            const auto& version = versions[i];
-            return Err(GraphExecutionError {
-                GraphExecutionStage::Binding, version.first_pass, version.version.resource });
-        };
-        if (! resources.is_empty())
-            for (usize i {}; i < versions.len(); ++i) {
-                auto previous = versions[i].same_allocation;
-                // Both linked slots were validated against the same device and epoch.
-                if (previous != end && physical[usize(previous)].resource != physical[i].resource)
-                    return error(i);
-            }
-
-        struct Seen {
-            fg::Index group { fg::invalid_index };
-            fg::Index allocation { fg::invalid_index };
-        };
-        Vec<Seen> seen;
-        auto check_group = [&](auto begin, auto stop, auto advance,
-                               auto member_at) -> Result<empty, GraphExecutionError> {
-            auto first  = member_at(begin);
-            bool writes = versions[usize(first)].written;
-            if (advance(begin) == stop) {
-                written[usize(first)] = writes;
-                return Ok(empty {});
-            }
-            bool        all_read_only  = true;
-            bool        same_slot      = true;
-            bool        cross_resource = false;
-            usize       conflict(first);
-            const auto& base = versions[usize(first)];
-            for (auto cursor = begin; cursor != stop; cursor = advance(cursor)) {
-                auto        member  = member_at(cursor);
-                const auto& version = versions[usize(member)];
-                writes |= version.written;
-                if (resources.is_empty()) continue;
-                cross_resource |= version.resource != base.resource;
-                all_read_only &= resources[usize(version.resource)].read_only_import;
-                if (version.allocation != base.allocation) {
-                    same_slot = false;
-                    conflict  = usize(member);
-                }
-                if (version.allocation == end) continue;
-                if (seen.is_empty()) seen.resize(resources.len(), Seen {});
-                auto& previous = seen[usize(version.resource)];
-                if (previous.group == first && previous.allocation != version.allocation)
-                    return error(usize(member));
-                previous = { first, version.allocation };
-            }
-            // Within one logical resource, read-only import status is constant.
-            if (cross_resource && ! all_read_only && (! same_slot || base.allocation == end))
-                return error(conflict);
-            for (auto cursor = begin; cursor != stop; cursor = advance(cursor))
-                written[usize(member_at(cursor))] = writes;
-            return Ok(empty {});
-        };
-
         if (physical_layout_) {
-            auto           keys = physical_layout_->keys();
-            Vec<fg::Index> heads, next;
-            heads.resize(keys.len() + usize(bool(unique_physical_)), end);
-            next.resize(versions.len(), end);
+            auto      keys = physical_layout_->keys();
+            Vec<bool> slots;
+            slots.resize(keys.len() + usize(bool(unique_physical_)), false);
             bool indexed = true;
             for (usize i {}; i < versions.len(); ++i) {
                 if (! versions[i].used) continue;
                 auto index = physical_slots_[i];
-                if (! index || *index >= heads.len() ||
-                    physical[i] !=
-                        (*index < keys.len() ? keys[*index] : *unique_physical_)) {
+                if (! index || *index >= slots.len() ||
+                    physical[i] != (*index < keys.len() ? keys[*index] : *unique_physical_)) {
                     indexed = false;
                     break;
                 }
-                next[i]       = heads[*index];
-                heads[*index] = fg::Index(i.to_primitive());
+                if (versions[i].written) slots[*index] = true;
             }
             if (indexed) {
-                for (auto head : heads) {
-                    if (head == end) continue;
-                    if (next[usize(head)] == end) {
-                        written[usize(head)] = versions[usize(head)].written;
-                        continue;
-                    }
-                    auto checked = check_group(
-                        head, end, [&](fg::Index i) { return next[usize(i)]; },
-                        [](fg::Index i) { return i; });
-                    if (checked.is_err()) return Err(checked.unwrap_err());
-                }
-                return Ok(rstd::move(written));
+                for (usize i {}; i < versions.len(); ++i)
+                    if (versions[i].used) written[i] = slots[*physical_slots_[i]];
+                return written;
             }
         }
 
@@ -175,16 +101,16 @@ class GraphBindings {
                                                    : left.buffer < right.buffer;
             });
         for (usize first {}; first < order.len();) {
-            auto key  = physical[usize(order[first])];
-            auto last = first + usize(1);
-            while (last < order.len() && physical[usize(order[last])] == key) ++last;
-            auto checked = check_group(
-                first, last, [](usize i) { return i + usize(1); },
-                [&](usize i) { return order[i]; });
-            if (checked.is_err()) return Err(checked.unwrap_err());
+            const auto key    = physical[usize(order[first])];
+            bool       writes = versions[usize(order[first])].written;
+            auto       last   = first + usize(1);
+            for (; last < order.len() && physical[usize(order[last])] == key; ++last)
+                writes |= versions[usize(order[last])].written;
+            if (writes)
+                for (auto i = first; i < last; ++i) written[usize(order[i])] = true;
             first = last;
         }
-        return Ok(rstd::move(written));
+        return written;
     }
 
 public:
@@ -202,6 +128,7 @@ public:
         physical_slots_.reserve(entries_.len());
         for (usize i {}; i < entries_.len(); ++i) physical_slots_.push(None());
     }
+    // Bindings must follow the graph's declared storage and allocation relationships.
     auto bind(GraphBindingSlot slot, rstd::sync::Arc<dyn<GraphBinding>> binding,
               Option<usize> physical = None()) -> Result<empty, GraphExecutionError> {
         if (usize(slot.index) >= entries_.len())
@@ -269,9 +196,8 @@ public:
         }
         (void)validate.finish();
         auto classify = detail::GraphProbe::span(probe, detail::GraphWork::ClassifyAliases);
-        auto written = classify_physical(resources, physical.as_slice());
+        auto written  = physical_writes(physical.as_slice());
         (void)classify.finish();
-        if (written.is_err()) return Err(written.unwrap_err());
         auto freeze = detail::GraphProbe::span(probe, detail::GraphWork::FreezeBindings);
         for (usize i {}; i < entries.len(); ++i) {
             auto& entry = entries[i];
@@ -280,7 +206,7 @@ public:
             const auto& version = versions[i];
             bool        read_only =
                 (resources.is_empty() || resources[usize(version.resource)].imported) &&
-                ! (*written)[i];
+                ! written[i];
             if (read_only && work) {
                 if (auto view = (*entry)->Texture()) {
                     auto recorded = texture_recorded_in(*work, session, *view);
@@ -859,28 +785,14 @@ inline auto record_vulkan_pass(DeviceSession session, const PassExecutionInfo& p
         work.discard();
         return Err(rstd::move(error));
     };
-    GraphBindingRequirement                      requirement;
-    HashMap<graph_texture::Identity, ResourceId> owners[2];
-    for (const auto& use : pass.uses) {
-        auto binding = bindings.resolve(use.binding);
-        if (! binding)
-            return fail(
-                GraphExecutionError { GraphExecutionStage::Binding, pass.id, use.resource });
-        auto  info  = (*binding)->Info();
-        auto& table = owners[info.kind == GraphResourceKind::Buffer ? 1 : 0];
-        if (auto owner = table.get(info.identity)) {
-            if (**owner != use.resource)
-                return fail(
-                    GraphExecutionError { GraphExecutionStage::Binding, pass.id, use.resource });
-        } else {
-            table.insert(info.identity, use.resource);
-        }
-    }
-    auto valid = check_pass_execution(
+    GraphBindingRequirement requirement;
+    auto                    valid = check_pass_execution(
         pass,
         {},
-        [&](const PassResourceUse& use) {
-            auto info   = bindings.resolve(use.binding).unwrap()->Info();
+        [&](const PassResourceUse& use) -> const GraphBindingRequirement* {
+            auto binding = bindings.resolve(use.binding);
+            if (! binding) return nullptr;
+            auto info   = (*binding)->Info();
             requirement = { use.resource, info.kind,    info.bytes, info.mip_levels,
                             info.layers,  info.aspects, true };
             return &requirement;

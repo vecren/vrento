@@ -407,10 +407,7 @@ public:
         if (! valid()) return Err(Error { ErrorKind::Invalid });
         auto& storage = *texture().backend_state();
         auto  lock    = storage.mutex.lock().unwrap();
-        if (write && permission_ != Permission::Read && storage.published_reads)
-            return Err(Error { ErrorKind::Busy });
-        if (! permits_locked(storage, write)) return Err(Error { ErrorKind::Invalid });
-        return Ok(empty {});
+        return check_access_locked(storage, write);
     }
     bool permits(bool write) const { return check_access(write).is_ok(); }
     // Pins the published version; conflicting writers return Busy until every copy is released.
@@ -443,6 +440,13 @@ private:
             --storage.published_reads;
         }
     };
+    auto check_access_locked(const StorageState& storage, bool write) const
+        -> Result<empty, Error> {
+        if (write && permission_ != Permission::Read && storage.published_reads)
+            return Err(Error { ErrorKind::Busy });
+        if (! permits_locked(storage, write)) return Err(Error { ErrorKind::Invalid });
+        return Ok(empty {});
+    }
     bool permits_locked(const StorageState& storage, bool write) const {
         if (write && storage.published_reads) return false;
         if (! storage.pool)
@@ -502,6 +506,9 @@ struct BackendAccess {
     }
     static bool Permits(const TextureViewRef& value, bool write) {
         return value.permits_locked(*Storage(value.texture()), write);
+    }
+    static auto CheckAccessLocked(const TextureViewRef& value, bool write) -> Result<empty, Error> {
+        return value.check_access_locked(*Storage(value.texture()), write);
     }
     static auto View(const TextureViewRef& value) -> ref<dyn<rstd::any::Any>> {
         return value.backend();
@@ -617,10 +624,8 @@ inline bool writes(Access access) {
     return access == Access::ColorAttachment || access == Access::DepthAttachment ||
            access == Access::TransferDestination || access == Access::StorageWrite;
 }
-inline auto validate_access(const TextureAccess& use) -> Result<Range, Error> {
-    auto allowed = use.view.check_access(writes(use.access));
-    if (allowed.is_err()) return Err(allowed.unwrap_err());
-    if (! Count(use.stages) || (Count(use.stages) & ~Count(Stages::All)) ||
+inline auto normalize_access(const TextureAccess& use) -> Result<Range, Error> {
+    if (! use.view.valid() || ! Count(use.stages) || (Count(use.stages) & ~Count(Stages::All)) ||
         (use.discard && ! writes(use.access)))
         return Err(Error { ErrorKind::Invalid });
     Usage required;
@@ -652,6 +657,11 @@ inline auto validate_access(const TextureAccess& use) -> Result<Range, Error> {
         range.first_layer + range.layer_count > visible.first_layer + visible.layer_count)
         return Err(Error { ErrorKind::Invalid });
     return Ok(range);
+}
+inline auto validate_access(const TextureAccess& use) -> Result<Range, Error> {
+    auto allowed = use.view.check_access(writes(use.access));
+    if (allowed.is_err()) return Err(allowed.unwrap_err());
+    return normalize_access(use);
 }
 struct TextureDevice {
     using Trait                  = TextureDevice;

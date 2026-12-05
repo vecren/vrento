@@ -113,8 +113,7 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
         if (view.is_none() || !view->valid() ||
             view->texture().identity().device != context.session.epoch())
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
-        if (! view->permits(true) ||
-            (depth != (view->description().range.aspect == texture::Aspect::Depth)))
+        if (depth != (view->description().range.aspect == texture::Aspect::Depth))
             return Err(
                 GraphExecutionError { GraphExecutionStage::Unsupported, {}, declared.resource });
         const bool slice_view =

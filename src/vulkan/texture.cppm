@@ -220,7 +220,7 @@ inline auto sampled_image(const tex::TextureViewRef& view, const tex::SamplerRef
         view.texture().identity().epoch != sampler.identity().epoch)
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
     auto& desc = view.texture().description();
-    if (! tex::has(desc.usage, tex::Usage::Sampled) || desc.samples != 1 || ! view.permits(false))
+    if (! tex::has(desc.usage, tex::Usage::Sampled) || desc.samples != 1)
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto image  = native_texture(view.texture());
     auto native = native_view(view);
@@ -247,7 +247,7 @@ inline auto sampled_image(const tex::TextureViewRef& view, const tex::SamplerRef
 }
 inline auto attachment_image(const tex::TextureViewRef& view)
     -> Result<SampledImageBinding, tex::Error> {
-    if (! view.valid() || ! view.permits(true) || view.description().range.mip_count != 1)
+    if (! view.valid() || view.description().range.mip_count != 1)
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto& desc  = view.texture().description();
     bool  depth = view.description().range.aspect == tex::Aspect::Depth;
@@ -571,8 +571,7 @@ struct TextureReadReservation {
 };
 inline auto reserve_texture_read(const DeviceSession& session, const tex::TextureViewRef& view)
     -> Result<Arc<TextureReadReservation>, tex::Error> {
-    if (! session.valid() || ! view.valid() || ! view.permits(false))
-        return Err(tex::Error { tex::ErrorKind::Invalid });
+    if (! session.valid() || ! view.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
     auto id = view.texture().identity();
     if (id.device != session.epoch() || id.epoch != session.epoch())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
@@ -614,8 +613,7 @@ inline auto validate_sampled_texture(const DeviceSession& session, const tex::Te
     auto id = view.texture().identity();
     if (id.device != session.epoch()) return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
     if (id.epoch != session.epoch()) return Err(tex::Error { tex::ErrorKind::Stale });
-    if (! view.permits(false) ||
-        ! tex::has(view.texture().description().usage, tex::Usage::Sampled))
+    if (! tex::has(view.texture().description().usage, tex::Usage::Sampled))
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto& desc = view.texture().description();
     auto  features =
@@ -693,6 +691,7 @@ struct RecordingTexture {
     Vec<tex::AccessState> states;
     Vec<NativeAccess>     native_states;
     Option<usize>         last_retained_view;
+    bool                  last_view_can_write {};
     bool                  written {};
 };
 struct RecordingDependency {
@@ -713,10 +712,16 @@ struct NativeSubmissionParticipant {
     using Funcs = TraitFuncs<&T::Commit, &T::Uncertain, &T::Cancel>;
 };
 class TextureRecording {
+    Option<usize> last_texture_;
+
     auto FindTextureLocked(const tex::StorageState& storage, const NativeTexture& native) const
         -> Option<usize> {
         return storage.recording == identity ? Some(usize(native.tracking->recording_slot))
                                              : None();
+    }
+    bool same_retained_view(const RecordingTexture& entry, const tex::TextureViewRef& view) const {
+        return entry.last_retained_view &&
+               tex::BackendAccess::SameViewAndLease(views[*entry.last_retained_view], view);
     }
 
 public:
@@ -778,7 +783,7 @@ public:
         auto* probe  = detail::GraphProbe::current();
         auto  access = detail::GraphProbe::span(probe, detail::GraphWork::TextureAccess);
         if (submitted) return Err(tex::Error { tex::ErrorKind::Invalid });
-        auto checked = tex::validate_access(use);
+        auto checked = tex::normalize_access(use);
         if (checked.is_err()) return Err(checked.unwrap_err());
         auto uploads_span = detail::GraphProbe::span(probe, detail::GraphWork::AccessUploads);
         auto flushed = FlushUploads();
@@ -795,42 +800,52 @@ public:
         if (backing.is_err()) return Err(backing.unwrap_err());
         const auto& native = **backing;
         const auto  range  = checked.unwrap();
-        usize index {};
-        {
-            auto  state   = detail::GraphProbe::span(probe, detail::GraphWork::AccessState);
+        const bool    write  = tex::writes(use.access);
+        auto          state  = detail::GraphProbe::span(probe, detail::GraphWork::AccessState);
+        Option<usize> index;
+        bool          same_view {};
+        // Retention keeps the granted lease alive until the recording is retired.
+        if (last_texture_) {
+            const auto& last = textures[*last_texture_];
+            if (same_retained_view(last, use.view) && (! write || last.last_view_can_write)) {
+                index     = last_texture_;
+                same_view = true;
+            }
+        }
+        if (! index) {
             auto  lock    = tex::BackendAccess::Lock(texture);
             auto& storage = *tex::BackendAccess::Storage(texture);
-            if (! tex::BackendAccess::Permits(use.view, tex::writes(use.access)))
-                return Err(tex::Error { tex::writes(use.access) && storage.published_reads
-                                            ? tex::ErrorKind::Busy
-                                            : tex::ErrorKind::Invalid });
-            if (native.tracking->is_uncertain())
-                return Err(tex::Error { tex::ErrorKind::Closed });
-            if (storage.prepared_reads &&
-                (tex::writes(use.access) || storage.prepared_native_reads))
-                return Err(tex::Error { tex::ErrorKind::Busy });
+            if (native.tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
             if (storage.recording && storage.recording != identity)
                 return Err(tex::Error { tex::ErrorKind::Busy });
-            if (auto known = FindTextureLocked(storage, native)) {
-                if (probe) probe->count(detail::GraphEvent::RepeatedTextureUse);
-                index = *known;
-            } else {
+            index     = FindTextureLocked(storage, native);
+            same_view = index && same_retained_view(textures[*index], use.view);
+            if (! same_view || (write && ! textures[*index].last_view_can_write)) {
+                auto allowed = tex::BackendAccess::CheckAccessLocked(use.view, write);
+                if (allowed.is_err()) return Err(allowed.unwrap_err());
+                if (storage.prepared_reads && (write || storage.prepared_native_reads))
+                    return Err(tex::Error { tex::ErrorKind::Busy });
+            }
+            if (! index) {
                 if (! emit_barrier) return Err(tex::Error { tex::ErrorKind::Invalid });
                 if (probe) probe->count(detail::GraphEvent::FirstTextureUse);
-                index = textures.len();
+                index = Some(textures.len());
                 RecordingTexture entry { texture };
                 entry.states        = Vec<tex::AccessState>::from(storage.states.as_slice());
                 entry.native_states = Vec<NativeAccess>::from(native.tracking->states.as_slice());
                 textures.push(rstd::move(entry));
-                native.tracking->recording_slot = index;
+                native.tracking->recording_slot = *index;
                 storage.recording = identity;
                 auto dependency = storage.last_use.valid() ? storage.last_use : storage.last_write;
                 if (dependency.valid())
                     dependencies.push(
                         RecordingDependency { rstd::move(dependency), tex::Stages::All });
-            }
-        }
-        auto& entry = textures[index];
+            } else if (probe)
+                probe->count(detail::GraphEvent::RepeatedTextureUse);
+        } else if (probe)
+            probe->count(detail::GraphEvent::RepeatedTextureUse);
+        (void)state.finish();
+        auto&      entry      = textures[*index];
         const auto mip_levels = texture.description().mip_levels;
         if (use.require_contents)
             for (tex::Count layer = range.first_layer;
@@ -919,13 +934,15 @@ public:
             }
         }
         (void)barriers.finish();
-        if (! entry.last_retained_view ||
-            ! tex::BackendAccess::SameViewAndLease(views[*entry.last_retained_view], use.view)) {
+        if (! same_view) {
             if (probe) probe->count(detail::GraphEvent::RetainedView);
             entry.last_retained_view = Some(views.len());
+            entry.last_view_can_write = false;
             views.push(rstd::move(use.view));
         } else if (probe)
             probe->count(detail::GraphEvent::ReusedView);
+        entry.last_view_can_write |= write;
+        last_texture_ = index;
         return Ok(empty {});
     }
     auto UseTexture(tex::TextureAccess use) -> Result<empty, tex::Error> {
@@ -1214,8 +1231,7 @@ public:
     static auto prepare(DeviceSession session, tex::TextureViewRef view,
                         Option<tex::Range> selection = None())
         -> Result<TextureMipmapProgram, tex::Error> {
-        if (! session.valid() || ! view.valid() || ! view.permits(true))
-            return Err(tex::Error { tex::ErrorKind::Invalid });
+        if (! session.valid() || ! view.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
         if (session.lost()) return Err(tex::Error { tex::ErrorKind::Lost, VK_ERROR_DEVICE_LOST });
         auto identity = view.texture().identity();
         if (identity.device != session.epoch() || identity.epoch != session.epoch())
@@ -1226,7 +1242,7 @@ public:
             ! tex::has(desc.usage, tex::Usage::TransferSource) ||
             ! tex::has(desc.usage, tex::Usage::TransferDestination))
             return Err(tex::Error { tex::ErrorKind::Unsupported });
-        auto checked = tex::validate_access(
+        auto checked = tex::normalize_access(
             { view, tex::Access::TransferSource, tex::Stages::Transfer, false, Some(range) });
         if (checked.is_err()) return Err(checked.unwrap_err());
         if (range.mip_count > 1) {
@@ -1950,13 +1966,11 @@ auto TextureContext::BeginProducerWrite(ProducerWriteDesc desc)
     -> Result<ProducerWrite, tex::Error> {
     auto polled = Poll();
     if (polled.is_err()) return Err(polled.unwrap_err());
-    auto checked = tex::validate_access({ desc.view, desc.final.access, desc.final.stages });
+    auto checked = tex::normalize_access({ desc.view, desc.final.access, desc.final.stages });
     if (checked.is_err()) return Err(checked.unwrap_err());
     auto  range       = checked.unwrap();
     auto& texture     = desc.view.texture();
     auto& description = texture.description();
-    auto  writable    = desc.view.check_access(true);
-    if (writable.is_err()) return Err(writable.unwrap_err());
     if (! desc.owner || range.mip_count != 1 || range.layer_count != 1 ||
         description.samples != 1 ||
         ! (tex::Count(description.usage) &
@@ -1972,9 +1986,8 @@ auto TextureContext::BeginProducerWrite(ProducerWriteDesc desc)
     if (view.is_err()) return Err(view.unwrap_err());
     auto  lock    = tex::BackendAccess::Lock(texture);
     auto& storage = *tex::BackendAccess::Storage(texture);
-    if (storage.published_reads) return Err(tex::Error { tex::ErrorKind::Busy });
-    if (! tex::BackendAccess::Permits(desc.view, true))
-        return Err(tex::Error { tex::ErrorKind::Invalid });
+    auto  writable = tex::BackendAccess::CheckAccessLocked(desc.view, true);
+    if (writable.is_err()) return Err(writable.unwrap_err());
     if (storage.recording || storage.prepared_reads)
         return Err(tex::Error { tex::ErrorKind::Busy });
     auto backend = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref()).unwrap();

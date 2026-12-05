@@ -737,6 +737,28 @@ auto prepare_color_scope(vk::GraphicsScopeCache& cache, const vk::DeviceSession&
     return Ok(rstd::move(prepared).unwrap().take_ready());
 }
 
+TEST(VulkanRenderer, PreparingScopeDoesNotAcquireAttachmentAccess) {
+    namespace tex = vrento::texture;
+    auto session  = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto queue    = vk::TextureContext::create(session).unwrap();
+    auto texture =
+        queue.CreateTexture({ .extent = { 4, 4 }, .usage = tex::Usage::ColorAttachment }).unwrap();
+    auto                   view = queue.CreateView(texture, {}).unwrap();
+    auto                   read = view.share_read().unwrap();
+    auto                   work = queue.Begin().unwrap();
+    vk::GraphicsScopeCache cache;
+    ASSERT_TRUE(
+        prepare_color_scope(cache, session, view, vk::GraphAttachment { { 1, 1 } }).is_ok());
+    const tex::TextureAccess write { view, tex::Access::ColorAttachment, tex::Stages::Color };
+    auto                     blocked = work.commands()->UseTexture(write);
+    ASSERT_TRUE(blocked.is_err());
+    EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
+    read = {};
+    EXPECT_TRUE(work.commands()->UseTexture(write).is_ok());
+    work.discard();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
 TEST(VulkanRenderer, GraphicsScopePoolRotationKeepsPixelsAndFrameInputs) {
     namespace tex = vrento::texture;
     auto created = vk::DeviceSession::create({ .validation = true });

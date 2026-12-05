@@ -743,17 +743,6 @@ TEST(GraphVulkan, VersionedBindings) {
         for (usize i {}; i < pixels.len(); ++i)
             rstd_assert(pixels[i] == u8(i.to_primitive() % 4 == 3 ? 255 : 41));
     }
-    vrento_test::BindingSources aliased;
-    aliased.add_version(
-        { { 1, 1 }, 1 },
-        rstd::sync::Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(first)));
-    aliased.add_version(
-        { { 1, 1 }, 2 },
-        rstd::sync::Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(first)));
-    rstd_assert(vk::PreparedGraphProgram::prepare(
-                    session, described, aliased.for_layout(described.binding_layout()), backends)
-                    .unwrap_err()
-                    .stage == vk::GraphExecutionStage::Binding);
     rstd_assert(session.validation_errors() == 0);
 }
 TEST(GraphVulkan, PlannedTextureAliases) {
@@ -763,6 +752,7 @@ TEST(GraphVulkan, PlannedTextureAliases) {
     desc.extent = { 4, 4 };
     desc.usage  = tex::Usage::Sampled | tex::Usage::TransferDestination;
     auto view   = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+    auto other  = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
     for (bool overlap : array<bool, 2> { false, true }) {
         vrento::fg::FrameGraphBuilder builder(78);
         auto first  = builder.create_resource({ .id = { 1, 1 }, .allocation_class = 1 }).unwrap();
@@ -796,19 +786,19 @@ TEST(GraphVulkan, PlannedTextureAliases) {
         auto graph = vk::VulkanPassSet::associate(rstd::move(builder).finish().unwrap(),
                                                   rstd::move(declarations))
                          .unwrap();
+        const auto& frame = graph.frame_graph();
+        ASSERT_NE(frame.allocation_slot(first), vrento::fg::invalid_index);
+        ASSERT_NE(frame.allocation_slot(second), vrento::fg::invalid_index);
+        EXPECT_EQ(frame.allocation_slot(first) == frame.allocation_slot(second), ! overlap);
         vrento_test::BindingSources bindings;
-        for (auto version : array<vrento::fg::ResourceVersion, 2> { first, second })
-            bindings.add_version(
-                version,
-                rstd::sync::Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(view)));
-        auto result =
-            bindings.for_layout(graph.binding_layout()).freeze(session, graph.resources(), nullptr);
-        if (overlap) {
-            ASSERT_TRUE(result.is_err());
-            EXPECT_EQ(result.unwrap_err().stage, vk::GraphExecutionStage::Binding);
-        } else {
-            EXPECT_TRUE(result.is_ok());
-        }
+        bindings.add_version(first,
+                             Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(view)));
+        bindings.add_version(
+            second,
+            Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(overlap ? other : view)));
+        EXPECT_TRUE(bindings.for_layout(graph.binding_layout())
+                        .freeze(session, graph.resources(), nullptr)
+                        .is_ok());
     }
     EXPECT_EQ(session.validation_errors(), 0u);
 }
@@ -1235,17 +1225,12 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
     };
     auto stable = compile(true);
     const auto versions = stable.description().binding_layout().versions();
-    bool unused_root {}, linked {};
+    bool       unused_root {};
     for (const auto& version : versions) {
         if (version.version.resource != input_id) continue;
         unused_root |= version.version.version == 0 && ! version.used;
-        if (version.same_allocation == vrento::fg::invalid_index) continue;
-        linked = true;
-        EXPECT_TRUE(version.used);
-        EXPECT_TRUE(versions[usize(version.same_allocation)].used);
     }
     EXPECT_TRUE(unused_root);
-    EXPECT_TRUE(linked);
     auto separate = compile(false);
     render(stable, 4, true, true, Red);
     render(separate, 4, true, false, Green);
@@ -1568,7 +1553,7 @@ TEST(GraphVulkan, TextureTransfers) {
 
 namespace vrento_test::graph_vulkan
 {
-TEST(GraphVulkan, SharedImportedTexturesRequireReadOnlyGraphUses) {
+TEST(GraphVulkan, ImportedTextureReadsReserveOnlyUnwrittenStorage) {
     auto session = vrento::vulkan::DeviceSession::create({ .validation = true }).unwrap();
     auto context = vrento::vulkan::TextureContext::create(session).unwrap();
     vrento::texture::TextureDesc desc;
@@ -1659,8 +1644,20 @@ TEST(GraphVulkan, SharedImportedTexturesRequireReadOnlyGraphUses) {
                           slot)
                     .unwrap();
             }
-            EXPECT_EQ(rstd::move(bindings).freeze(session, graph.resources(), nullptr).is_ok(),
-                      ! writes || path == BindingPath::AlternateCandidate);
+            auto frozen = rstd::move(bindings).freeze(session, graph.resources(), nullptr);
+            ASSERT_TRUE(frozen.is_ok());
+            const bool alternate = path == BindingPath::AlternateCandidate;
+            auto       writer    = context.Begin().unwrap();
+            auto       requested = writer.commands()->UseTexture({ alternate ? other : view,
+                                                                   tex::Access::TransferDestination,
+                                                                   tex::Stages::Transfer });
+            if (! writes || alternate) {
+                ASSERT_TRUE(requested.is_err());
+                EXPECT_EQ(requested.unwrap_err().kind, tex::ErrorKind::Busy);
+            } else {
+                EXPECT_TRUE(requested.is_ok());
+            }
+            writer.discard();
         }
     }
     EXPECT_EQ(session.validation_errors(), 0u);
@@ -1753,6 +1750,40 @@ TEST(GraphVulkan, TextureRecordingRetainsDistinctViewsAndReadLeases) {
     context.wait(token).unwrap();
     EXPECT_TRUE(mip_owner.expired());
     EXPECT_TRUE(writer.commands()->UseTexture(write).is_ok());
+    writer.discard();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+TEST(GraphVulkan, TextureRecordingReusesOnlyGrantedAccess) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context = vk::TextureContext::create(session).unwrap();
+    auto texture = context.CreateTexture(tex::TextureDesc { .extent = { 2, 2 } }).unwrap();
+    auto view    = context.CreateView(texture, {}).unwrap();
+    auto reader  = context.Begin().unwrap();
+    auto writer  = context.Begin().unwrap();
+    {
+        auto lease = view.share_read().unwrap();
+        ASSERT_TRUE(reader.commands()->UseTexture({ lease }).is_ok());
+        ASSERT_TRUE(reader.commands()->UseTexture({ lease }).is_ok());
+        auto upgrade = reader.commands()->UseTexture(
+            { lease, tex::Access::TransferDestination, tex::Stages::Transfer });
+        ASSERT_TRUE(upgrade.is_err());
+        EXPECT_EQ(upgrade.unwrap_err().kind, tex::ErrorKind::Invalid);
+        auto blocked = reader.commands()->UseTexture(
+            { view, tex::Access::TransferDestination, tex::Stages::Transfer });
+        ASSERT_TRUE(blocked.is_err());
+        EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
+    }
+    auto competing = writer.commands()->UseTexture({ view });
+    ASSERT_TRUE(competing.is_err());
+    EXPECT_EQ(competing.unwrap_err().kind, tex::ErrorKind::Busy);
+    reader.discard();
+
+    ASSERT_TRUE(writer.commands()->UseTexture({ view }).is_ok());
+    const tex::TextureAccess write { view,
+                                     tex::Access::TransferDestination,
+                                     tex::Stages::Transfer };
+    ASSERT_TRUE(writer.commands()->UseTexture(write).is_ok());
+    ASSERT_TRUE(writer.commands()->UseTexture(write).is_ok());
     writer.discard();
     EXPECT_EQ(session.validation_errors(), 0u);
 }
@@ -1982,71 +2013,6 @@ TEST(GraphBindings, FreezePassPropagatesWritesAcrossPhysicalAliases) {
         EXPECT_FALSE(frozen.resolve({ 2 }));
     }
     work.discard();
-}
-TEST(GraphBindings, IndexedAliasValidationMatchesPairwiseRules) {
-    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
-    auto                          counts  = rstd::sync::Arc<Counts>::make();
-    vrento::fg::FrameGraphBuilder builder(11);
-    Vec<vk::PassExecutionInfo>    passes;
-    auto                          read = builder.add_pass({ 4 }).unwrap();
-    vk::PassExecutionInfo         readers { .id = read, .kind = 9 };
-    for (unsigned n {}; n < 3; ++n) {
-        auto prev =
-            builder
-                .import_resource(
-                    { .id = { n + 1, 1 }, .kind = vrento::fg::ResourceKind::Buffer, .bytes = 64 })
-                .unwrap();
-        auto                  write = builder.add_pass({ n + 1 }).unwrap();
-        auto                  next  = builder.reserve_write(write, prev).unwrap();
-        vk::PassExecutionInfo writer { .id = write, .kind = 9 };
-        writer.uses.push({ next.resource,
-                           next.version,
-                           vk::GraphAccess::Write,
-                           vk::PassUsage::Storage,
-                           vk::PassStages::Compute,
-                           { .size = 64 } });
-        vrento_test::declare_pass(builder, writer).unwrap();
-        passes.push(rstd::move(writer));
-        for (auto version : array<vrento::fg::ResourceVersion, 2> { prev, next })
-            readers.uses.push({ version.resource,
-                                version.version,
-                                vk::GraphAccess::Read,
-                                vk::PassUsage::Uniform,
-                                vk::PassStages::Vertex,
-                                { .size = 64 } });
-    }
-    vrento_test::declare_pass(builder, readers).unwrap();
-    passes.push(rstd::move(readers));
-    auto graph =
-        vk::VulkanPassSet::associate(rstd::move(builder).finish().unwrap(), rstd::move(passes))
-            .unwrap();
-    const auto& layout = graph.binding_layout();
-    ASSERT_EQ(layout.versions().len(), usize(6));
-    for (unsigned seed {}; seed < 256; ++seed) {
-        vk::GraphBindings       bindings(layout);
-        array<tex::Identity, 6> identities {};
-        unsigned                random   = seed + 1;
-        bool                    expected = true;
-        for (unsigned n {}; n < 6; ++n) {
-            random               = random * 1664525u + 1013904223u;
-            identities[usize(n)] = { session.epoch(), session.epoch(), (random >> 16) % 9 };
-            bindings.bind({ n }, binding(counts, identities[usize(n)])).unwrap();
-            const auto& a = layout.versions()[usize(n)];
-            for (unsigned j {}; j < n; ++j) {
-                const auto& b           = layout.versions()[usize(j)];
-                bool        aliases     = identities[usize(n)] == identities[usize(j)];
-                bool        slots_known = a.allocation != vrento::fg::invalid_index &&
-                                          b.allocation != vrento::fg::invalid_index;
-                if (a.resource == b.resource) {
-                    if (slots_known && aliases != (a.allocation == b.allocation)) expected = false;
-                } else if (aliases && (! slots_known || a.allocation != b.allocation)) {
-                    expected = false;
-                }
-            }
-        }
-        auto result = rstd::move(bindings).freeze(session, graph.resources(), nullptr);
-        EXPECT_EQ(result.is_ok(), expected) << "seed=" << seed;
-    }
 }
 TEST(GraphBindings, FreezeFailureReleasesCompletedSnapshots) {
     auto session = vk::DeviceSession::create({ .validation = true }).unwrap();

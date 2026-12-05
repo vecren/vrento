@@ -62,7 +62,6 @@ struct GraphBindingRequirement {
     GraphSerial       content_revision {};
     bool              check_revision {};
     bool              fixed_storage { true };
-    bool              read_only_import {};
 };
 struct GraphBindingSlot {
     fg::Index   index { fg::invalid_index };
@@ -312,9 +311,7 @@ validate_pass_execution(const PassExecutionInfo& pass, slice<GraphBindingRequire
 }
 struct GraphBindingVersion {
     fg::ResourceVersion version;
-    fg::Index           resource { fg::invalid_index }, allocation { fg::invalid_index };
-    // Only links used versions, to the first used version of this resource and allocation.
-    fg::Index           same_allocation { fg::invalid_index };
+    fg::Index           resource { fg::invalid_index };
     PassId              first_pass;
     bool                used {}, written {};
 };
@@ -335,27 +332,14 @@ public:
         return rstd::sync::Arc<Data>::ptr_eq(data_, other.data_);
     }
     static auto from_graph(const fg::FrameGraph& graph) -> GraphBindingLayout {
-        const auto&    plan = graph.inspect();
-        Data           data { .scope = graph.scope() };
-        HashMap<fg::ResourceVersion, fg::Index> first_slots;
+        const auto& plan = graph.inspect();
+        Data        data { .scope = graph.scope() };
         data.versions.reserve(graph.versions().len());
         for (usize i {}; i < graph.versions().len(); ++i) {
-            auto      version       = graph.versions()[i].id;
-            auto      first         = plan.lifetimes[i].uses.first();
-            auto      resource      = graph.resource_slot(version.resource);
-            auto      allocation    = plan.allocations[i].slot;
-            fg::Index same_allocation = fg::invalid_index;
-            if (allocation != fg::invalid_index && plan.accesses[i].used()) {
-                fg::ResourceVersion key { version.resource, allocation };
-                if (auto first = first_slots.get(key))
-                    same_allocation = **first;
-                else
-                    (void)first_slots.insert(key, fg::Index(i.to_primitive()));
-            }
+            auto version = graph.versions()[i].id;
+            auto first   = plan.lifetimes[i].uses.first();
             data.versions.push({ version,
-                                 resource,
-                                 allocation,
-                                 same_allocation,
+                                 graph.resource_slot(version.resource),
                                  first ? graph.passes()[usize(**first)].id : PassId {},
                                  plan.accesses[i].used(),
                                  plan.accesses[i].written });
@@ -431,9 +415,6 @@ public:
                                   .aspects       = resource.aspects,
                                   .imported      = resource.imported,
                                   .fixed_storage = resource.storage != 0 });
-        for (auto& resource : data.resources)
-            resource.read_only_import =
-                resource.imported && ! graph.has_resource_writes(resource.id);
         if (! requirements.is_empty()) {
             if (requirements.len() != data.resources.len())
                 return Err(GraphError { GraphErrorKind::Conflict });
