@@ -9,6 +9,7 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using rstd::sync::Arc;
 using rstd::sync::Weak;
+using rstd::vec::SmallVec;
 
 export namespace vrento::vulkan
 {
@@ -116,11 +117,11 @@ inline auto texture_format(VkFormat format) -> Result<TextureFormat, tex::Error>
 struct NativeTextureStates {
     // States and the slot use the associated StorageState lock. The slot is only valid
     // for the TextureRecording whose identity matches StorageState::recording.
-    Vec<NativeAccess> states;
-    usize             recording_slot {};
-    bool              uncertain {};
-    bool              is_uncertain() const { return __atomic_load_n(&uncertain, __ATOMIC_ACQUIRE); }
-    void              mark_uncertain() { __atomic_store_n(&uncertain, true, __ATOMIC_RELEASE); }
+    SmallVec<NativeAccess, 1> states;
+    usize                     recording_slot {};
+    bool                      uncertain {};
+    bool is_uncertain() const { return __atomic_load_n(&uncertain, __ATOMIC_ACQUIRE); }
+    void mark_uncertain() { __atomic_store_n(&uncertain, true, __ATOMIC_RELEASE); }
 };
 struct TextureDeviceStatus {
     DeviceSession            session;
@@ -687,12 +688,12 @@ inline auto commit_texture_read(const TextureRead& read, const tex::SubmissionTo
 }
 inline void cancel_texture_read(const TextureRead& read) { read.reservation->release(); }
 struct RecordingTexture {
-    tex::TextureRef       texture;
-    Vec<tex::AccessState> states;
-    Vec<NativeAccess>     native_states;
-    Option<usize>         last_retained_view;
-    bool                  last_view_can_write {};
-    bool                  written {};
+    tex::TextureRef               texture;
+    SmallVec<tex::AccessState, 1> states;
+    SmallVec<NativeAccess, 1>     native_states;
+    Option<usize>                 last_retained_view;
+    bool                          last_view_can_write {};
+    bool                          written {};
 };
 struct RecordingDependency {
     tex::SubmissionToken token;
@@ -830,10 +831,11 @@ public:
                 if (! emit_barrier) return Err(tex::Error { tex::ErrorKind::Invalid });
                 if (probe) probe->count(detail::GraphEvent::FirstTextureUse);
                 index = Some(textures.len());
-                RecordingTexture entry { texture };
-                entry.states        = Vec<tex::AccessState>::from(storage.states.as_slice());
-                entry.native_states = Vec<NativeAccess>::from(native.tracking->states.as_slice());
-                textures.push(rstd::move(entry));
+                textures.push(RecordingTexture {
+                    texture,
+                    SmallVec<tex::AccessState, 1>::from_slice(storage.states.as_slice()),
+                    SmallVec<NativeAccess, 1>::from_slice(native.tracking->states.as_slice()),
+                    None() });
                 native.tracking->recording_slot = *index;
                 storage.recording = identity;
                 auto dependency = storage.last_use.valid() ? storage.last_use : storage.last_write;
@@ -1734,11 +1736,14 @@ auto TextureContext::CreateTexture(const tex::TextureDesc& desc)
     auto            native = rstd::any::downcast_ref<NativeTexture>(
                                  tex::BackendAccess::Storage(texture)->backing.deref())
                                  .unwrap();
-    for (tex::Count i = 0; i < desc.layers * desc.mip_levels; ++i)
-        native->tracking->states.push(NativeAccess { VK_IMAGE_LAYOUT_UNDEFINED,
-                                                     0,
-                                                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                                     VK_QUEUE_FAMILY_IGNORED });
+    const auto subresources = desc.layers * desc.mip_levels;
+    auto&      states       = native->tracking->states;
+    states                  = SmallVec<NativeAccess, 1>::with_capacity(usize(subresources));
+    for (tex::Count i = 0; i < subresources; ++i)
+        states.push(NativeAccess { VK_IMAGE_LAYOUT_UNDEFINED,
+                                   0,
+                                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                   VK_QUEUE_FAMILY_IGNORED });
     tex::BackendAccess::Storage(texture)->status = Some(Arc<dyn<tex::ResourceStatus>>::make(
         TextureDeviceStatus { session(), native->tracking.clone() }));
     return Ok(rstd::move(texture));
@@ -1899,8 +1904,10 @@ auto TextureContext::ImportTexture(TextureImport desc) -> Result<tex::TextureRef
     initial.queue_family = desc.queue_family;
     if (initial.layout == VK_IMAGE_LAYOUT_UNDEFINED || ! initial.stages)
         return Err(tex::Error { tex::ErrorKind::Invalid });
-    for (tex::Count i = 0; i < desc.description.layers * desc.description.mip_levels; ++i)
-        native->tracking->states.push(NativeAccess(initial));
+    const auto subresources = desc.description.layers * desc.description.mip_levels;
+    auto&      states       = native->tracking->states;
+    states                  = SmallVec<NativeAccess, 1>::with_capacity(usize(subresources));
+    for (tex::Count i = 0; i < subresources; ++i) states.push(NativeAccess(initial));
     tex::BackendAccess::Storage(texture)->last_write       = desc.ready;
     tex::BackendAccess::Storage(texture)->content_revision = 1;
     tex::BackendAccess::Storage(texture)->last_use         = desc.ready;

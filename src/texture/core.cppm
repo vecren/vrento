@@ -7,6 +7,7 @@ import :vulkan.error;
 
 using namespace rstd::prelude;
 using rstd::sync::Arc;
+using rstd::vec::SmallVec;
 
 export namespace vrento::texture
 {
@@ -285,7 +286,7 @@ struct StorageState {
     Identity                         identity;
     TextureDesc                      desc;
     Arc<dyn<rstd::any::Any>>         backing;
-    Vec<AccessState>                 states;
+    SmallVec<AccessState, 1>         states;
     Option<Arc<dyn<ResourceStatus>>> status;
     Serial                           recording {}, pool {}, writer {}, version {};
     Serial                           content_revision {};
@@ -295,6 +296,9 @@ struct StorageState {
     SubmissionToken                  last_write, last_use;
     StorageState(Identity id, TextureDesc d, Arc<dyn<rstd::any::Any>> owner)
         : identity(id), desc(d), backing(rstd::move(owner)) {
+        // TextureRef can be constructed with an unchecked descriptor.
+        if (desc.mip_levels && desc.layers <= ~Count {} / desc.mip_levels)
+            states = SmallVec<AccessState, 1>::with_capacity(usize(desc.layers * desc.mip_levels));
         for (Count layer = 0; layer < desc.layers; ++layer)
             for (Count mip = 0; mip < desc.mip_levels; ++mip) states.push(AccessState {});
     }
