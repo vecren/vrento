@@ -539,6 +539,7 @@ TEST(TextureVulkan, ImageStagingRowsAndLeaseLifetime) {
                 image, non_tight, bytes.as_slice(), 4, Some(vk::ImageUploadRows { 16, 4, 20 }))
             .is_err());
     EXPECT_FALSE(uploads.HasPendingUploads());
+    EXPECT_FALSE(uploads.HasUnrecordedRegions());
     EXPECT_EQ(uploads.statistics().capacity_bytes, 0u);
     auto ticket =
         uploads
@@ -546,6 +547,7 @@ TEST(TextureVulkan, ImageStagingRowsAndLeaseLifetime) {
                 image, region, bytes.as_slice(), 4, Some(vk::ImageUploadRows { 16, 4, 20 }))
             .unwrap();
     EXPECT_TRUE(ticket.Valid());
+    EXPECT_TRUE(uploads.HasUnrecordedRegions());
     auto capacity = uploads.statistics().capacity_bytes;
     EXPECT_GE(capacity, 64u);
     EXPECT_EQ(uploads.statistics().live_bytes, 64u);
@@ -559,8 +561,11 @@ TEST(TextureVulkan, ImageStagingRowsAndLeaseLifetime) {
         auto command = vk::native_command_recording(cancelled, session).unwrap();
         vk::RecordedImageUploads recorded;
         uploads.RecordQueuedRegions(command, recorded).unwrap();
+        EXPECT_FALSE(uploads.HasUnrecordedRegions());
+        EXPECT_TRUE(uploads.HasPendingUploads());
     }
     EXPECT_TRUE(uploads.HasPendingUploads());
+    EXPECT_TRUE(uploads.HasUnrecordedRegions());
     EXPECT_EQ(uploads.statistics().live_bytes, 64u);
     auto work = device.Begin().unwrap();
     work.commands()
@@ -569,7 +574,10 @@ TEST(TextureVulkan, ImageStagingRowsAndLeaseLifetime) {
     auto                     command = vk::native_command_recording(work, session).unwrap();
     vk::RecordedImageUploads recorded;
     uploads.RecordQueuedRegions(command, recorded).unwrap();
+    EXPECT_FALSE(uploads.HasUnrecordedRegions());
     auto lease = uploads.CommitRecordedUploads(rstd::move(recorded)).unwrap();
+    EXPECT_FALSE(uploads.HasPendingUploads());
+    EXPECT_FALSE(uploads.HasUnrecordedRegions());
     EXPECT_EQ(lease.Tickets().len(), usize(1));
     EXPECT_EQ(lease.Tickets()[usize()], ticket);
     work.retain(rstd::move(lease));
@@ -593,6 +601,7 @@ TEST(TextureVulkan, ImageStagingRowsAndLeaseLifetime) {
     EXPECT_EQ(uploads.statistics().live_bytes, 128u);
     EXPECT_EQ(uploads.statistics().free_capacity_bytes, 0u);
     uploads.DiscardPendingUploads();
+    EXPECT_FALSE(uploads.HasUnrecordedRegions());
     EXPECT_EQ(uploads.statistics().live_bytes, 64u);
     EXPECT_EQ(uploads.statistics().free_capacity_bytes, capacity);
     host_signal(session, *gate->semaphore, 1);

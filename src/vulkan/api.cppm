@@ -729,6 +729,7 @@ public:
     // Live bytes exclude alignment gaps; free capacity belongs to unleased cached blocks.
     auto statistics() const -> ImageUploadStatistics;
     bool HasPendingUploads() const noexcept;
+    bool HasUnrecordedRegions() const noexcept { return m_has_unrecorded_regions; }
     auto RecordQueuedRegions(vvk::CommandBuffer& command, RecordedImageUploads& recorded)
         -> Result<rstd::empty, BackendError>;
     auto CommitRecordedUploads(RecordedImageUploads&& recorded) -> Option<ImageUploadBatchLease>;
@@ -739,6 +740,7 @@ public:
 private:
     struct Impl;
     Box<Impl> m_impl;
+    bool      m_has_unrecorded_regions {};
 };
 
 // ---------- Device.hpp ----------

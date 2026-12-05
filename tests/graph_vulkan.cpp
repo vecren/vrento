@@ -2110,6 +2110,115 @@ TEST(GraphBindings, FreezePassPropagatesWritesAcrossPhysicalAliases) {
     }
     work.discard();
 }
+TEST(GraphBindings, PhysicalSlotsIgnoreOnlyReadOnlyHostBufferRotation) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto queue   = vk::TextureContext::create(session).unwrap();
+    VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    info.size  = 64;
+    info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    auto make_host = [&] {
+        return session.device().memory_allocator().create_buffer(info, vvk::MemoryRequest::Upload())
+            .unwrap();
+    };
+    const auto host_a = make_host(), host_b = make_host();
+    ASSERT_NE(host_a.handle(), host_b.handle());
+
+    tex::TextureDesc desc { .extent = { 1, 1 },
+                            .usage = tex::Usage::Sampled | tex::Usage::TransferDestination };
+    const tex::TextureViewRef views[] {
+        queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap(),
+        queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap()
+    };
+    auto upload = [](tex::Submission& work, const tex::TextureViewRef& target) {
+        Vec<u8> bytes;
+        bytes.resize(usize(4), u8(42));
+        work.commands()
+            ->Upload({ .target = target, .width = 1, .height = 1, .bytes = rstd::move(bytes) })
+            .unwrap();
+    };
+    auto setup = queue.Begin().unwrap();
+    for (const auto& view : views) upload(setup, view);
+    queue.wait(queue.Submit(rstd::move(setup)).unwrap()).unwrap();
+
+    namespace registry = vrento::resource_registry;
+    Vec<registry::TextureSlot> candidates;
+    for (const auto& view : views) candidates.push({ .view = view });
+    auto allocation = rstd::sync::Arc<registry::TextureAllocation>::make(
+        rstd::move(candidates), vk::ImageSlotsRef {});
+    registry::PreparedResourceTable          prepared;
+    const vrento::resource::TextureUseHandle texture_use { u64(1), u64(1) };
+    ASSERT_TRUE(prepared.Insert({ .use = texture_use, .physical = rstd::move(allocation) }));
+    prepared.IndexPhysicalBindings();
+    ASSERT_EQ(prepared.PhysicalBindings()->keys().len(), usize(2));
+
+    vk::PassExecutionInfo pass { .id = { 1 }, .kind = 9 };
+    pass.uses.push({ { 1, 1 }, 0, vk::GraphAccess::Read, vk::PassUsage::Uniform,
+                     vk::PassStages::Vertex, { .size = 64 } });
+    pass.uses.push({ { 2, 1 }, 0, vk::GraphAccess::Read, vk::PassUsage::Sampled,
+                     vk::PassStages::Fragment });
+    pass.uses.push({ { 3, 1 }, 1, vk::GraphAccess::Write, vk::PassUsage::Transfer,
+                     vk::PassStages::Transfer });
+    const auto layout = vk::GraphBindingLayout::for_pass(9, pass);
+    const auto host = pass.uses[usize()].binding, read = pass.uses[usize(1)].binding,
+               write = pass.uses[usize(2)].binding;
+
+    for (const bool indexed : { false, true }) {
+        vk::GraphPhysicalSlots cached;
+        auto check = [&](const vvk::AllocatedBuffer& selected, unsigned reader, unsigned writer) {
+            vk::GraphBindings bindings(layout);
+            if (indexed) bindings.use_physical_layout(prepared.PhysicalBindings());
+            auto host_binding = rstd::sync::Arc<dyn<vk::GraphBinding>>::make(
+                vk::GraphHostBufferBinding { session, selected.clone(), 64 });
+            auto physical = [&](unsigned i) {
+                return indexed ? (**prepared.Resolve(texture_use)).PhysicalBinding(usize(i))
+                               : Option<usize>(None());
+            };
+            bindings.bind(host, host_binding.clone()).unwrap();
+            bindings
+                .bind(read,
+                      rstd::sync::Arc<dyn<vk::GraphBinding>>::make(
+                          vrento_test::graph_vulkan::RecordingTextureBinding {
+                              vk::GraphTextureBinding(views[reader]),
+                              rstd::sync::Arc<Vec<vk::PassResourceUse>>::make() }),
+                      physical(reader))
+                .unwrap();
+            bindings
+                .bind(write,
+                      rstd::sync::Arc<dyn<vk::GraphBinding>>::make(
+                          vk::GraphTextureBinding(views[writer])),
+                      physical(writer))
+                .unwrap();
+            auto frozen      = rstd::move(bindings).freeze(session, {}, nullptr, &cached).unwrap();
+            auto frozen_host = frozen.resolve(host).unwrap();
+            EXPECT_EQ(frozen_host.as_raw_ptr(), host_binding.deref().as_raw_ptr());
+            EXPECT_EQ(frozen_host->Info().identity.resource,
+                      reinterpret_cast<rstd::uintptr_t>(selected.handle()));
+            auto source = frozen.resolve(read).unwrap()->Texture().unwrap();
+            auto target = frozen.resolve(write).unwrap()->Texture().unwrap();
+            EXPECT_EQ(source.texture().identity(), views[reader].texture().identity());
+            EXPECT_EQ(target.texture().identity(), views[writer].texture().identity());
+            if (reader != writer) {
+                auto work = queue.Begin().unwrap();
+                auto blocked = work.commands()->UseTexture(
+                    { source, tex::Access::TransferDestination, tex::Stages::Transfer });
+                ASSERT_TRUE(blocked.is_err());
+                EXPECT_EQ(blocked.unwrap_err().kind, tex::ErrorKind::Busy);
+                work.discard();
+            }
+            const auto revision = target.texture().content_revision();
+            auto       work     = queue.Begin().unwrap();
+            upload(work, target);
+            queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
+            EXPECT_EQ(target.texture().content_revision(), revision + 1);
+        };
+        check(host_a, 0, 1);
+        check(host_b, 0, 1);
+        check(host_b, 1, 1);
+        check(host_a, 1, 1);
+        check(host_a, 1, 0);
+    }
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
 TEST(GraphBindings, FreezeFailureReleasesCompletedSnapshots) {
     auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto queue   = vk::TextureContext::create(session).unwrap();

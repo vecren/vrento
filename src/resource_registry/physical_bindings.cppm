@@ -5,8 +5,17 @@ export namespace vrento::resource_registry
 {
 struct PhysicalBindingKey {
     bool           buffer {};
+    bool           excluded {};
     rstd::uint64_t resource {};
-    friend bool    operator==(PhysicalBindingKey, PhysicalBindingKey) = default;
+
+    PhysicalBindingKey() = default;
+    PhysicalBindingKey(bool buffer, rstd::uint64_t resource): buffer(buffer), resource(resource) {}
+    static auto excluded_binding() -> PhysicalBindingKey {
+        PhysicalBindingKey key;
+        key.excluded = true;
+        return key;
+    }
+    friend bool operator==(PhysicalBindingKey, PhysicalBindingKey) = default;
 };
 class PhysicalBindingLayout {
     using Keys = rstd::vec::Vec<PhysicalBindingKey>;

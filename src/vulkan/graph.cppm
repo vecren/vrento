@@ -13,6 +13,7 @@ export namespace vrento::vulkan
 {
 namespace graph_texture = vrento::texture;
 struct GraphBinding;
+struct GraphHostBufferBinding;
 class GraphTextureBinding;
 namespace detail
 {
@@ -98,13 +99,22 @@ class GraphBindings {
         return Some(physical_layout_->keys().len());
     }
 
-    static auto physical_key(const GraphBindingInfo& info)
+    static auto physical_key(ref<dyn<GraphBinding>> binding, const GraphBindingInfo& info,
+                             bool written)
         -> resource_registry::PhysicalBindingKey {
-        return { info.kind == GraphResourceKind::Buffer, info.identity.resource };
+        const bool buffer = info.kind == GraphResourceKind::Buffer;
+        // Host bytes stay immutable until retirement; their reads need no write alias state.
+        if (buffer && ! written &&
+            binding.concrete_type_id() == rstd::any::TypeId::of<GraphHostBufferBinding>())
+            return resource_registry::PhysicalBindingKey::excluded_binding();
+        return { buffer, info.identity.resource };
     }
     auto physical_writes(slice<resource_registry::PhysicalBindingKey> physical) const -> Vec<bool> {
-        const auto versions = layout_.versions();
-        Vec<bool>  written;
+        const auto versions     = layout_.versions();
+        const auto participates = [&](usize i) {
+            return versions[i].used && ! physical[i].excluded;
+        };
+        Vec<bool> written;
         written.resize(versions.len(), false);
         if (physical_layout_) {
             auto      keys = physical_layout_->keys();
@@ -112,7 +122,7 @@ class GraphBindings {
             slots.resize(keys.len() + usize(bool(unique_physical_)), false);
             bool indexed = true;
             for (usize i {}; i < versions.len(); ++i) {
-                if (! versions[i].used) continue;
+                if (! participates(i)) continue;
                 auto index = physical_slots_[i];
                 if (! index || *index >= slots.len() ||
                     physical[i] != (*index < keys.len() ? keys[*index] : *unique_physical_)) {
@@ -123,7 +133,7 @@ class GraphBindings {
             }
             if (indexed) {
                 for (usize i {}; i < versions.len(); ++i)
-                    if (versions[i].used) written[i] = slots[*physical_slots_[i]];
+                    if (participates(i)) written[i] = slots[*physical_slots_[i]];
                 return written;
             }
         }
@@ -131,7 +141,7 @@ class GraphBindings {
         Vec<fg::Index> order;
         order.reserve(versions.len());
         for (usize i {}; i < versions.len(); ++i)
-            if (versions[i].used) order.push(fg::Index(i.to_primitive()));
+            if (participates(i)) order.push(fg::Index(i.to_primitive()));
         rstd::slice_::sort_unstable_by(
             order.as_mut_slice().as_mut_ref(), [&](fg::Index a, fg::Index b) {
                 auto left = physical[usize(a)], right = physical[usize(b)];
@@ -248,7 +258,7 @@ public:
                     return Err(GraphExecutionError {
                         GraphExecutionStage::Binding, version.first_pass, id });
             }
-            auto key = physical_key(info);
+            auto key = physical_key((*entry).deref(), info, version.written);
             if (cached) {
                 if (reuse_slots && key != physical[i]) {
                     // A failed freeze may leave only a prefix updated.

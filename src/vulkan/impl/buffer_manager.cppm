@@ -857,7 +857,7 @@ bool ImageUploadManager::init() {
 
 void ImageUploadManager::destroy() {
     if (! m_impl->initialized) return;
-    m_impl->pending = None();
+    DiscardPendingUploads();
     m_impl->upload_blocks.clear();
     m_impl->initialized = false;
 }
@@ -915,6 +915,7 @@ ImageUploadManager::QueueRegion(VkImage image, VkBufferImageCopy region, slice<r
     (*m_impl->pending)->regions.push(ImageRegionOperation { image, region, block.unwrap() });
     ImageUploadTicket ticket { .value = ++m_impl->next_ticket };
     (*m_impl->pending)->tickets.push(decltype(ticket)(ticket));
+    m_has_unrecorded_regions = true;
     return Ok(ticket);
 }
 
@@ -957,8 +958,9 @@ auto ImageUploadManager::RecordQueuedRegions(vvk::CommandBuffer&   command,
                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                   copy.region);
     }
-    state.recorded_regions = state.regions.len();
-    state.recorded         = true;
+    state.recorded_regions   = state.regions.len();
+    state.recorded           = true;
+    m_has_unrecorded_regions = false;
     if (! recorded.Valid()) recorded = RecordedImageUploads(this, m_impl->pending->clone());
     return Ok(rstd::empty {});
 }
@@ -973,18 +975,22 @@ auto ImageUploadManager::CommitRecordedUploads(RecordedImageUploads&& recorded)
     auto state       = recorded.m_state.take().unwrap();
     recorded.m_owner = nullptr;
     state->recorded  = false;
-    m_impl->pending  = None();
+    DiscardPendingUploads();
     return Some(ImageUploadBatchLease(rstd::move(state)));
 }
 
 void ImageUploadManager::CancelRecordedUploads(const Arc<RecordedImageUploads::State>& state) {
     if (m_impl->pending && Arc<RecordedImageUploads::State>::ptr_eq(state, *m_impl->pending)) {
-        state->recorded         = false;
-        state->recorded_regions = usize();
+        state->recorded          = false;
+        state->recorded_regions  = usize();
+        m_has_unrecorded_regions = ! state->regions.is_empty();
     }
 }
 
-void ImageUploadManager::DiscardPendingUploads() { m_impl->pending = None(); }
+void ImageUploadManager::DiscardPendingUploads() {
+    m_impl->pending          = None();
+    m_has_unrecorded_regions = false;
+}
 
 void ImageUploadManager::Trim() {
     bool kept_upload_block = false;

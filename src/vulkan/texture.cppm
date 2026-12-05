@@ -787,6 +787,7 @@ public:
     auto FlushUploads() -> Result<empty, tex::Error> {
         if (signal->session.lost())
             return Err(tex::Error { tex::ErrorKind::Lost, VK_ERROR_DEVICE_LOST });
+        if (! uploads.HasUnrecordedRegions()) return Ok(empty {});
         vvk::CommandBuffer commands(command, signal->session.device().handle().Dispatch());
         auto               recorded = uploads.RecordQueuedRegions(commands, recorded_images);
         if (recorded.is_err()) return Err(tex::Error::from_backend(recorded.unwrap_err()));
@@ -804,10 +805,12 @@ private:
         auto checked =
             tex::normalize_access(use.view, use.access, use.stages, use.discard, use.range);
         if (checked.is_err()) return Err(checked.unwrap_err());
-        auto uploads_span = detail::GraphProbe::span(probe, detail::GraphWork::AccessUploads);
-        auto flushed = FlushUploads();
-        (void)uploads_span.finish();
-        if (flushed.is_err()) return flushed;
+        if (uploads.HasUnrecordedRegions()) {
+            auto uploads_span = detail::GraphProbe::span(probe, detail::GraphWork::AccessUploads);
+            auto flushed      = FlushUploads();
+            (void)uploads_span.finish();
+            if (flushed.is_err()) return flushed;
+        }
         auto& session = signal->session;
         if (session.lost()) return Err(tex::Error { tex::ErrorKind::Lost, VK_ERROR_DEVICE_LOST });
         auto& texture = use.view.texture();
