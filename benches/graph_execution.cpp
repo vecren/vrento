@@ -36,6 +36,7 @@ namespace graph_execution_bench
 {
 constexpr unsigned        groups       = 16;
 constexpr unsigned        extent       = 16;
+constexpr unsigned        large_extent = 32;
 constexpr unsigned        warmup       = 32;
 constexpr unsigned        sample_count = 256;
 constexpr vk::GraphSerial scope        = 1;
@@ -43,13 +44,18 @@ constexpr vk::GraphSerial scope        = 1;
 using TextureBindings = Vec<Arc<dyn<vk::GraphBinding>>>;
 using Samples         = array<u64, sample_count>;
 
-auto compile(vk::DeviceSession session) -> vk::CompiledGraph {
+struct TextureSet {
+    unsigned        extent;
+    TextureBindings bindings;
+};
+
+auto compile(vk::DeviceSession session, unsigned group_count = groups) -> vk::CompiledGraph {
     vk::Renderer renderer(session);
     vk::register_graphics_factories(renderer).unwrap();
     vk::register_texture_factories(renderer).unwrap();
     fg::FrameGraphBuilder builder(scope);
     Vec<vk::PassInput>    passes;
-    for (unsigned i {}; i < groups; ++i) {
+    for (unsigned i {}; i < group_count; ++i) {
         const auto input_id  = vk::GraphSerial(2 * i + 1);
         const auto output_id = input_id + 1;
         auto       color =
@@ -80,15 +86,16 @@ auto compile(vk::DeviceSession session) -> vk::CompiledGraph {
     return renderer.compiled().unwrap();
 }
 
-auto make_textures(vk::TextureContext& queue) -> TextureBindings {
-    TextureBindings  textures;
+auto make_textures(vk::TextureContext& queue, unsigned size) -> TextureSet {
+    TextureSet       textures { .extent = size, .bindings = {} };
     tex::TextureDesc desc;
-    desc.extent = { extent, extent };
+    desc.extent = { size, size };
     desc.usage =
         tex::Usage::ColorAttachment | tex::Usage::TransferSource | tex::Usage::TransferDestination;
     for (unsigned i {}; i < 2 * groups; ++i) {
         auto view = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
-        textures.push(Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(rstd::move(view))));
+        textures.bindings.push(
+            Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(rstd::move(view))));
     }
     return textures;
 }
@@ -98,6 +105,7 @@ auto bind(const vk::CompiledGraph& graph, const TextureBindings& textures) -> vk
     auto versions = graph.description().binding_layout().versions();
     for (usize i {}; i < versions.len(); ++i) {
         if (! versions[i].used) continue;
+        // Both graphics passes in a group bind the same color view through its resource ID.
         auto id = versions[i].version.resource.value;
         bindings.bind({ fg::Index(i.to_primitive()) }, textures[usize(id - 1)].clone()).unwrap();
     }
@@ -118,19 +126,32 @@ auto percentile(const Samples& sorted, unsigned percent) -> u64 {
     return sorted[usize((sample_count * percent + 99) / 100 - 1)];
 }
 
-auto measure(vk::TextureContext& queue, const vk::CompiledGraph& graph,
-             const array<TextureBindings, 2>& textures, bool alternating) -> bool {
+void measure_compile(const vk::DeviceSession& session) {
+    Samples compile_ns {};
+    for (unsigned i {}; i < warmup + sample_count; ++i) {
+        auto start = rstd::time::Instant::now();
+        auto graph = compile(session, groups - i % 2);
+        if (i >= warmup) compile_ns[usize(i - warmup)] = elapsed(start);
+    }
+    sort(compile_ns);
+    rstd::io::println("bindings=dynamic_topology compile_ns p50={} p95={}",
+                      percentile(compile_ns, 50),
+                      percentile(compile_ns, 95));
+}
+
+auto measure(vk::TextureContext& queue, const vk::CompiledGraph& graph, rstd::ref<str> mode,
+             const TextureSet& even, const TextureSet& odd, bool merge_scopes = true) -> bool {
     vk::GraphicsScopeCache cache;
     Samples                instantiate_ns {}, record_ns {};
-    auto                   mode = alternating ? "alternating"_str : "stable"_str;
+    const auto             expected_scopes = merge_scopes ? groups : 2 * groups;
     for (unsigned i {}; i < warmup + sample_count; ++i) {
-        auto bindings = bind(graph, textures[usize(alternating ? i % 2 : 0)]);
+        auto bindings = bind(graph, (i % 2 ? odd : even).bindings);
         auto scopes   = Box<dyn<vk::GraphicsScopeBackend>>::make(ScopeBackend { cache });
         auto work     = queue.Begin().unwrap();
 
         auto start = rstd::time::Instant::now();
         auto instantiated =
-            graph.instantiate(rstd::move(bindings), {}, rstd::move(scopes), true, &work);
+            graph.instantiate(rstd::move(bindings), {}, rstd::move(scopes), merge_scopes, &work);
         auto prepare_time = elapsed(start);
         if (instantiated.is_err()) {
             rstd::io::eprintln("{} frame {} instantiate: {}", mode, i, instantiated.unwrap_err());
@@ -141,9 +162,12 @@ auto measure(vk::TextureContext& queue, const vk::CompiledGraph& graph,
             return false;
         }
         auto program = instantiated->take_ready();
-        if (program.scope_count() != usize(groups)) {
-            rstd::io::eprintln(
-                "{} frame {} expected {} scopes, got {}", mode, i, groups, program.scope_count());
+        if (program.scope_count() != usize(expected_scopes)) {
+            rstd::io::eprintln("{} frame {} expected {} scopes, got {}",
+                               mode,
+                               i,
+                               expected_scopes,
+                               program.scope_count());
             return false;
         }
 
@@ -163,12 +187,19 @@ auto measure(vk::TextureContext& queue, const vk::CompiledGraph& graph,
     }
     sort(instantiate_ns);
     sort(record_ns);
-    rstd::io::println("bindings={} instantiate_ns p50={} p95={} record_ns p50={} p95={}",
+    rstd::io::println("bindings={} instantiate_ns p50={} p95={} record_ns p50={} p95={} "
+                      "scopes={} color_views={} even_extent={}x{} odd_extent={}x{}",
                       mode,
                       percentile(instantiate_ns, 50),
                       percentile(instantiate_ns, 95),
                       percentile(record_ns, 50),
-                      percentile(record_ns, 95));
+                      percentile(record_ns, 95),
+                      expected_scopes,
+                      groups,
+                      even.extent,
+                      even.extent,
+                      odd.extent,
+                      odd.extent);
     return true;
 }
 } // namespace graph_execution_bench
@@ -189,25 +220,28 @@ int main(int argc, char** argv) {
                            int(error.result));
         return 1;
     }
-    auto                            session = created.unwrap();
-    auto                            queue   = vk::TextureContext::create(session).unwrap();
-    auto                            graph   = compile(session);
-    const array<TextureBindings, 2> textures { make_textures(queue), make_textures(queue) };
-    auto                            gpu = session.device().gpu().GetProperties();
-    rstd::io::println(
-        "graph_execution device={} driver_version={} validation={} passes={} scopes={} "
-        "extent={}x{} warmup={} samples={} percentiles=nearest_rank",
-        gpu.deviceName,
-        gpu.driverVersion,
-        validation,
-        3 * groups,
-        groups,
-        extent,
-        extent,
-        warmup,
-        sample_count);
-    if (! measure(queue, graph, textures, false) || ! measure(queue, graph, textures, true))
+    auto       session = created.unwrap();
+    auto       queue   = vk::TextureContext::create(session).unwrap();
+    auto       graph   = compile(session);
+    const auto fixed   = make_textures(queue, extent);
+    const auto other   = make_textures(queue, extent);
+    auto       gpu     = session.device().gpu().GetProperties();
+    rstd::io::println("graph_execution device={} driver_version={} validation={} passes={} "
+                      "warmup={} samples={} percentiles=nearest_rank",
+                      gpu.deviceName,
+                      gpu.driverVersion,
+                      validation,
+                      3 * groups,
+                      warmup,
+                      sample_count);
+    if (! measure(queue, graph, "stable"_str, fixed, fixed) ||
+        ! measure(queue, graph, "alternating"_str, fixed, other))
         return 1;
+    const auto resized = make_textures(queue, large_extent);
+    if (! measure(queue, graph, "alternating_extent"_str, fixed, resized) ||
+        ! measure(queue, graph, "same_frame_reuse"_str, fixed, fixed, false))
+        return 1;
+    measure_compile(session);
     if (auto errors = session.validation_errors()) {
         rstd::io::eprintln("Vulkan validation errors: {}", errors);
         return 1;

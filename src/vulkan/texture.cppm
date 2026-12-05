@@ -144,9 +144,11 @@ struct NativeTexture {
 };
 struct NativeView {
     DeviceSession  session;
-    vvk::ImageView view,attachment;
-    bool combined{};
-    NativeView(DeviceSession s,vvk::ImageView v,vvk::ImageView a,bool both):session(rstd::move(s)),view(rstd::move(v)),attachment(rstd::move(a)),combined(both) {}
+    vvk::ImageView view, attachment;
+    VkExtent2D     extent;
+    VkFormat       format;
+    tex::Count     samples;
+    bool           stencil, combined;
 };
 struct NativeSampler {
     DeviceSession session;
@@ -173,13 +175,19 @@ inline auto native_texture(const tex::TextureRef& texture) -> Result<VkImage, te
     if (native.is_err()) return Err(native.unwrap_err());
     return Ok(native_image(**native));
 }
-inline auto native_view(const tex::TextureViewRef& view) -> Result<VkImageView, tex::Error> {
+inline auto checked_native_view(const tex::TextureViewRef& view)
+    -> Result<ref<NativeView>, tex::Error> {
     if (! view.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
-    auto checked = native_texture(view.texture());
+    auto checked = checked_native_texture(view.texture());
     if (checked.is_err()) return Err(checked.unwrap_err());
     auto value = rstd::any::downcast_ref<NativeView>(tex::BackendAccess::View(view));
     if (value.is_none()) return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    return Ok(*(**value).view);
+    return Ok(*value);
+}
+inline auto native_view(const tex::TextureViewRef& view) -> Result<VkImageView, tex::Error> {
+    auto native = checked_native_view(view);
+    if (native.is_err()) return Err(native.unwrap_err());
+    return Ok(*(**native).view);
 }
 inline auto native_attachment_view(const tex::TextureViewRef& view) -> Result<VkImageView,tex::Error> {
     if(!view.valid())return Err(tex::Error{tex::ErrorKind::Invalid});
@@ -1758,13 +1766,24 @@ auto TextureContext::CreateView(const tex::TextureRef& texture, tex::ViewDesc de
     auto result = session().observe_result(session().device().handle().CreateImageView(info, view));
     if (result != VK_SUCCESS) return Err(texture_error(result));
     vvk::ImageView attachment;
-    bool combined=desc.range.aspect==tex::Aspect::Depth&&tex::format_layout(texture.description().format).stencil&&tex::has(texture.description().usage,tex::Usage::DepthAttachment);
+    const auto&    texture_desc = texture.description();
+    const bool     stencil =
+        desc.range.aspect == tex::Aspect::Depth && tex::format_layout(texture_desc.format).stencil;
+    const bool combined = stencil && tex::has(texture_desc.usage, tex::Usage::DepthAttachment);
     if(combined){
         info.subresourceRange.aspectMask=texture_aspects(texture.description().format);
         auto attached=session().observe_result(session().device().handle().CreateImageView(info,attachment));
         if(attached!=VK_SUCCESS)return Err(texture_error(attached));
     }
-    auto owner=Arc<dyn<rstd::any::Any>>::make(NativeView(session(),rstd::move(view),rstd::move(attachment),combined));
+    const auto mip       = tex::mip_extent(texture_desc, desc.range.first_mip);
+    auto       owner     = Arc<dyn<rstd::any::Any>>::make(NativeView { session(),
+                                                                       rstd::move(view),
+                                                                       rstd::move(attachment),
+                                                                       { mip.width, mip.height },
+                                                                       info.format,
+                                                                       texture_desc.samples,
+                                                                       stencil,
+                                                                       combined });
     auto reference = tex::TextureViewRef(texture, desc, rstd::move(owner));
     views_.push(tex::BackendAccess::ViewStorage(reference).downgrade());
     return Ok(rstd::move(reference));

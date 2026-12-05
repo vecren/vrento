@@ -25,6 +25,9 @@ class GraphicsScopeCache {
     resource_registry::GraphicsScopeRegistry registry_;
     Option<Box<GraphicsProbe>>              probe_;
     unsigned                                prepares_since_collect_ {};
+    auto prepare(const GraphPrepareContext&, const detail::GraphicsScopePlan&)
+        -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
+                  GraphExecutionError>;
 
 public:
     auto Prepare(const GraphicsDescription&, const GraphPrepareContext&)
@@ -60,17 +63,17 @@ struct Impl<vrento::vulkan::GraphicsScopeBackend, vrento::vulkan::GraphicsScopeC
 } // namespace rstd
 namespace vrento::vulkan
 {
-inline auto attachment_load(AttachmentLoad load) -> VkAttachmentLoadOp {
-    return load == AttachmentLoad::Load    ? VK_ATTACHMENT_LOAD_OP_LOAD
-           : load == AttachmentLoad::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                           : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-}
-inline auto attachment_store(AttachmentStore store) -> VkAttachmentStoreOp {
-    return store == AttachmentStore::Store ? VK_ATTACHMENT_STORE_OP_STORE
-                                           : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-}
 auto GraphicsScopeCache::Prepare(const GraphicsDescription& description,
                                  const GraphPrepareContext& context)
+    -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
+              GraphExecutionError> {
+    const auto& compiled = context.builtin_scope;
+    if (compiled.description == &description && compiled.plan)
+        return prepare(context, *compiled.plan);
+    return prepare(context, detail::GraphicsScopePlan::compile(description));
+}
+auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
+                                 const detail::GraphicsScopePlan& plan)
     -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
               GraphExecutionError> {
     GraphicsProbe* probe {};
@@ -79,7 +82,7 @@ auto GraphicsScopeCache::Prepare(const GraphicsDescription& description,
         probe = &**probe_;
         probe->report_if_due();
     }
-    auto prepare = GraphicsProbe::span(probe, GraphicsWork::Prepare);
+    auto scope = GraphicsProbe::span(probe, GraphicsWork::Prepare);
     if (session_.is_none())
         session_ = Some(DeviceSession(context.session));
     else if (session_->epoch() != context.session.epoch())
@@ -91,16 +94,18 @@ auto GraphicsScopeCache::Prepare(const GraphicsDescription& description,
     }
     if (++prepares_since_collect_ == 64) collect();
     auto attachments = GraphicsProbe::span(probe, GraphicsWork::Attachments);
-    GraphicsScopeInfo info;
-    info.signature.has_color_attachment   = description.color.is_some();
-    info.signature.has_depth_attachment   = description.depth.is_some();
-    info.signature.has_resolve_attachment = description.resolve.is_some();
+    GraphicsScopeInfo info {
+        .signature   = plan.signature,
+        .clear       = plan.clear,
+        .clear_count = plan.count,
+    };
     rstd::array<texture::TextureViewRef, 3> views;
     rstd::array<VkImageView, 3>             native_views {};
     Option<texture::Count>                samples;
-    auto attachment = [&](const GraphAttachment& declared,
-                          bool                   depth,
-                          bool                   resolve) -> Result<empty, GraphExecutionError> {
+    for (usize index {}; index < usize(plan.count); ++index) {
+        const auto& declared = plan.attachments[index];
+        const bool  depth    = declared.role == detail::ScopeAttachmentRole::Depth;
+        const bool  resolve  = declared.role == detail::ScopeAttachmentRole::Resolve;
         auto binding = context.bindings.resolve(declared.binding);
         if (binding.is_none())
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
@@ -112,8 +117,9 @@ auto GraphicsScopeCache::Prepare(const GraphicsDescription& description,
             (depth != (view->description().range.aspect == texture::Aspect::Depth)))
             return Err(
                 GraphExecutionError { GraphExecutionStage::Unsupported, {}, declared.resource });
-        if (view->description().range.mip_count != 1 ||
-            view->description().range.layer_count != 1) {
+        const bool slice_view =
+            view->description().range.mip_count != 1 || view->description().range.layer_count != 1;
+        if (slice_view) {
             if (! view_device_) {
                 auto created = TextureContext::create(context.session);
                 if (created.is_err())
@@ -132,75 +138,42 @@ auto GraphicsScopeCache::Prepare(const GraphicsDescription& description,
                                                  GraphExecutionCause::Texture(sliced.unwrap_err()) });
             view = Some(rstd::move(sliced).unwrap());
         }
-        const auto& range  = view->description().range;
-        const auto& desc   = view->texture().description();
-        auto        extent = texture::mip_extent(desc, range.first_mip);
-        if (! info.extent.width) info.extent = { extent.width, extent.height };
-        if (info.extent.width != extent.width || info.extent.height != extent.height ||
-            (! resolve && samples.is_some() && *samples != desc.samples) ||
-            (resolve && (desc.samples != 1 || samples.is_none() || *samples == 1 ||
-                         ToVkType(desc.format) != info.signature.color_format)))
-            return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
-        if (! resolve) samples = Some(texture::Count(desc.samples));
-        if (depth) {
-            info.signature.depth_format         = ToVkType(desc.format);
-            info.signature.depth_load_op        = attachment_load(declared.load);
-            info.signature.depth_store_op       = attachment_store(declared.store);
-            if (texture::format_layout(desc.format).stencil) {
-                info.signature.depth_stencil_load_op = attachment_load(declared.load);
-                info.signature.depth_stencil_store_op = attachment_store(declared.store);
-            }
-            info.signature.depth_initial_layout = info.signature.depth_final_layout =
-                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        } else if (! resolve) {
-            info.signature.color_format         = ToVkType(desc.format);
-            info.signature.color_load_op        = attachment_load(declared.load);
-            info.signature.color_store_op       = attachment_store(declared.store);
-            info.signature.color_initial_layout = info.signature.color_final_layout =
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        } else {
-            info.signature.resolve_initial_layout = info.signature.resolve_final_layout =
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            info.signature.resolve_store_op = attachment_store(declared.store);
-        }
-        VkClearValue clear {};
-        if (depth)
-            clear.depthStencil = { declared.clear[usize()], declared.stencil };
-        else
-            for (unsigned i {}; i < 4; ++i) clear.color.float32[i] = declared.clear[usize(i)];
         auto native_work = GraphicsProbe::span(probe, GraphicsWork::AttachmentKey);
-        auto native      = native_view(*view);
+        auto native      = checked_native_view(*view);
         (void)native_work.finish();
         if (native.is_err())
-            return Err(GraphExecutionError { GraphExecutionStage::Prepare, {}, declared.resource,
+            return Err(GraphExecutionError { GraphExecutionStage::Prepare,
+                                             {},
+                                             declared.resource,
                                              GraphExecutionCause::Texture(native.unwrap_err()) });
-        auto index = usize(info.clear_count++);
-        info.clear[index]   = clear;
-        native_views[index] = native.unwrap();
+        const auto& material = **native;
+        const auto  extent   = material.extent;
+        if (! info.extent.width) info.extent = extent;
+        if (info.extent.width != extent.width || info.extent.height != extent.height ||
+            (! resolve && samples.is_some() && *samples != material.samples) ||
+            (resolve && (material.samples != 1 || samples.is_none() || *samples == 1 ||
+                         material.format != info.signature.color_format)))
+            return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
+        if (! resolve) samples = Some(texture::Count(material.samples));
+        if (depth) {
+            info.signature.depth_format = material.format;
+            if (material.stencil) {
+                info.signature.depth_stencil_load_op  = info.signature.depth_load_op;
+                info.signature.depth_stencil_store_op = info.signature.depth_store_op;
+            }
+        } else if (! resolve) {
+            info.signature.color_format = material.format;
+        }
+        native_views[index] = *material.view;
         views[index]        = rstd::move(view).unwrap();
-        return Ok(empty {});
-    };
-    if (description.color) {
-        auto added = attachment(*description.color, false, false);
-        if (added.is_err()) return Err(added.unwrap_err());
-    }
-    if (description.resolve) {
-        auto added = attachment(*description.resolve, false, true);
-        if (added.is_err()) return Err(added.unwrap_err());
-    }
-    if (description.depth) {
-        auto added = attachment(*description.depth, true, false);
-        if (added.is_err()) return Err(added.unwrap_err());
     }
     if (! samples) return Err(GraphExecutionError { GraphExecutionStage::Binding });
     info.signature.samples = VkSampleCountFlagBits(samples.unwrap());
-    info.area = description.full_target
-                    ? VkRect2D { { 0, 0 }, info.extent }
-                    : VkRect2D { { rstd::int32_t(description.x), rstd::int32_t(description.y) },
-                                 { description.width, description.height } };
-    if (description.x > info.extent.width || description.y > info.extent.height ||
-        info.area.extent.width > info.extent.width - description.x ||
-        info.area.extent.height > info.extent.height - description.y)
+    info.area              = plan.full_target ? VkRect2D { { 0, 0 }, info.extent } : plan.area;
+    const auto x = GraphIndex(plan.area.offset.x), y = GraphIndex(plan.area.offset.y);
+    if (x > info.extent.width || y > info.extent.height ||
+        info.area.extent.width > info.extent.width - x ||
+        info.area.extent.height > info.extent.height - y)
         return Err(GraphExecutionError { GraphExecutionStage::Binding });
     (void)attachments.finish();
     auto count = usize(info.clear_count);

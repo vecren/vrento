@@ -509,6 +509,83 @@ struct GraphicsScopeInfo {
     rstd::array<VkClearValue, 3> clear {};
     unsigned                     clear_count {};
 };
+inline auto attachment_load(AttachmentLoad load) -> VkAttachmentLoadOp {
+    return load == AttachmentLoad::Load    ? VK_ATTACHMENT_LOAD_OP_LOAD
+           : load == AttachmentLoad::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                           : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+}
+inline auto attachment_store(AttachmentStore store) -> VkAttachmentStoreOp {
+    return store == AttachmentStore::Store ? VK_ATTACHMENT_STORE_OP_STORE
+                                           : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+}
+namespace detail
+{
+enum class ScopeAttachmentRole
+{
+    Color,
+    Resolve,
+    Depth
+};
+struct ScopeAttachmentPlan {
+    GraphBindingSlot    binding;
+    ResourceId          resource;
+    ScopeAttachmentRole role;
+};
+struct GraphicsScopePlan {
+    RenderPassResourceDesc              signature;
+    rstd::array<VkClearValue, 3>        clear {};
+    rstd::array<ScopeAttachmentPlan, 3> attachments {};
+    VkRect2D                            area {};
+    bool                                full_target {};
+    unsigned                            count {};
+    static auto compile(const GraphicsDescription& description) -> GraphicsScopePlan {
+        using enum ScopeAttachmentRole;
+        GraphicsScopePlan plan;
+        plan.signature.has_color_attachment = false;
+        plan.area        = { { rstd::int32_t(description.x), rstd::int32_t(description.y) },
+                             { description.width, description.height } };
+        plan.full_target = description.full_target;
+        auto add         = [&](const GraphAttachment& attachment, ScopeAttachmentRole role) {
+            const auto index        = usize(plan.count++);
+            plan.attachments[index] = { attachment.binding, attachment.resource, role };
+            auto&      signature    = plan.signature;
+            const auto load         = attachment_load(attachment.load);
+            const auto store        = attachment_store(attachment.store);
+            if (role == Depth) {
+                signature.has_depth_attachment = true;
+                signature.depth_load_op        = load;
+                signature.depth_store_op       = store;
+                signature.depth_initial_layout = signature.depth_final_layout =
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                plan.clear[index].depthStencil = { attachment.clear[usize()], attachment.stencil };
+            } else {
+                if (role == Resolve) {
+                    signature.has_resolve_attachment = true;
+                    signature.resolve_store_op       = store;
+                    signature.resolve_initial_layout = signature.resolve_final_layout =
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                } else {
+                    signature.has_color_attachment = true;
+                    signature.color_load_op        = load;
+                    signature.color_store_op       = store;
+                    signature.color_initial_layout = signature.color_final_layout =
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                }
+                for (unsigned i {}; i < 4; ++i)
+                    plan.clear[index].color.float32[i] = attachment.clear[usize(i)];
+            }
+        };
+        if (description.color) add(*description.color, Color);
+        if (description.resolve) add(*description.resolve, Resolve);
+        if (description.depth) add(*description.depth, Depth);
+        return plan;
+    }
+};
+struct GraphicsScopePlanRef {
+    const GraphicsDescription* description {};
+    const GraphicsScopePlan*   plan {};
+};
+} // namespace detail
 struct PreparedGraphicsScope {
     using Trait                  = PreparedGraphicsScope;
     static constexpr bool direct = false;
@@ -524,6 +601,7 @@ struct GraphPrepareContext {
     const DeviceSession&                                session;
     const GraphBindings&                                bindings;
     Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>> scope;
+    detail::GraphicsScopePlanRef                        builtin_scope;
 };
 struct GraphRecordContext {
     const DeviceSession&                                session;
@@ -881,6 +959,7 @@ class PreparedGraphProgram {
     struct ScopeGroup {
         usize               first, last;
         GraphicsDescription description;
+        detail::GraphicsScopePlan plan;
     };
     struct CompiledExecution {
         Vec<usize> routes;
@@ -888,6 +967,8 @@ class PreparedGraphProgram {
         Vec<ScopeGroup> groups;
         Vec<usize>      use_offsets;
         Vec<GraphIndex> use_order;
+        Vec<detail::GraphicsScopePlan> scope_plans;
+        Vec<GraphIndex>                scope_by_pass;
 
         auto accesses(usize slot) const -> slice<GraphIndex> {
             auto first = use_offsets[slot];
@@ -922,22 +1003,29 @@ class PreparedGraphProgram {
         for (usize first {}; first < order.len();) {
             const auto& pass = passes[usize(order[first])];
             auto        last = pass.graphics ? group_end(passes, order, first) : first;
-            if (last != first)
+            if (last != first) {
+                auto description =
+                    group_description(*pass.graphics, *passes[usize(order[last])].graphics);
                 groups.push(
-                    { first,
-                      last,
-                      group_description(*pass.graphics, *passes[usize(order[last])].graphics) });
+                    { first, last, description, detail::GraphicsScopePlan::compile(description) });
+            }
             first = last + usize(1);
         }
         CompiledExecution execution { rstd::move(routes), rstd::move(groups) };
         execution.use_offsets.reserve(passes.len() + usize(1));
         execution.use_order.reserve(usize(graph.frame_graph().inspect().use_count));
-        for (const auto& pass : passes) {
+        for (usize i {}; i < passes.len(); ++i) {
+            const auto& pass = passes[i];
             execution.use_offsets.push(execution.use_order.len());
             for (unsigned writing {}; writing < 2; ++writing)
-                for (usize i {}; i < pass.uses.len(); ++i)
-                    if ((pass.uses[i].access == GraphAccess::Write) == bool(writing))
-                        execution.use_order.push(GraphIndex(i.to_primitive()));
+                for (usize use {}; use < pass.uses.len(); ++use)
+                    if ((pass.uses[use].access == GraphAccess::Write) == bool(writing))
+                        execution.use_order.push(GraphIndex(use.to_primitive()));
+            if (! pass.graphics) continue;
+            if (execution.scope_by_pass.is_empty())
+                execution.scope_by_pass.resize(passes.len(), fg::invalid_index);
+            execution.scope_by_pass[i] = GraphIndex(execution.scope_plans.len().to_primitive());
+            execution.scope_plans.push(detail::GraphicsScopePlan::compile(*pass.graphics));
         }
         execution.use_offsets.push(execution.use_order.len());
         return rstd::sync::Arc<CompiledExecution>::make(rstd::move(execution));
@@ -1054,6 +1142,7 @@ class PreparedGraphProgram {
                 if (pass.graphics) {
                     const auto*                 description = &*pass.graphics;
                     Option<GraphicsDescription> merged;
+                    const detail::GraphicsScopePlan* scope_plan {};
                     if (data.merge_scopes) {
                         if constexpr (Compiled) {
                             const auto& groups = (*data.execution)->groups;
@@ -1062,6 +1151,7 @@ class PreparedGraphProgram {
                                 const auto& group = groups[data.next_group];
                                 last              = group.last;
                                 description       = &group.description;
+                                scope_plan        = &group.plan;
                             }
                         } else {
                             last = group_end(passes, order, position);
@@ -1072,8 +1162,16 @@ class PreparedGraphProgram {
                             }
                         }
                     }
+                    if constexpr (Compiled) {
+                        if (! scope_plan) {
+                            const auto& compiled = **data.execution;
+                            scope_plan = &compiled.scope_plans[usize(compiled.scope_by_pass[slot])];
+                        }
+                        context.builtin_scope = { description, scope_plan };
+                    }
                     auto prepare = detail::GraphProbe::span(probe, detail::GraphWork::PrepareScope);
                     auto scope = backends.prepare_scope(*description, context);
+                    if constexpr (Compiled) context.builtin_scope = {};
                     (void)prepare.finish();
                     if (scope.is_err()) {
                         auto error = scope.unwrap_err();

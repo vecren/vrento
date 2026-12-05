@@ -97,8 +97,9 @@ struct Backend {
                   vk::GraphExecutionError>;
 };
 struct ScopeCalls {
-    unsigned count {};
-    bool     pending {};
+    unsigned                   count {};
+    bool                       pending {}, rewrite_second_clear {};
+    Vec<rstd::array<float, 4>> clear_colors;
 };
 struct CountingScopes {
     rstd::sync::Arc<ScopeCalls> calls;
@@ -110,6 +111,14 @@ struct CountingScopes {
         if (calls->pending) {
             calls->pending = false;
             return Ok(vk::PendingPreparation {});
+        }
+        if (description.color) {
+            calls->clear_colors.push(rstd::array<float, 4>(description.color->clear));
+            if (calls->rewrite_second_clear && calls->clear_colors.len() == usize(2)) {
+                auto rewritten         = description;
+                rewritten.color->clear = { 0.f, 0.f, 1.f, 1.f };
+                return cache.Prepare(rewritten, context);
+            }
         }
         return cache.Prepare(description, context);
     }
@@ -1168,11 +1177,17 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         renderer.compile(rstd::move(builder).finish().unwrap(), rstd::move(descriptions)).unwrap();
         return renderer.compiled().unwrap();
     };
+    enum ClearChannel : unsigned
+    {
+        Red,
+        Green,
+        Blue
+    };
     auto render = [&](const vk::CompiledGraph& graph,
                       unsigned                 size,
                       bool                     merge,
                       bool                     pending,
-                      bool                     green) {
+                      ClearChannel             expected_clear) {
         tex::TextureDesc desc;
         desc.extent = { size, size };
         desc.usage  = tex::Usage::ColorAttachment | tex::Usage::TransferSource |
@@ -1182,7 +1197,8 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         vrento_test::BindingSources bindings;
         bindings.add(input_id, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(source)));
         bindings.add(output_id, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(target)));
-        auto calls = Arc<ScopeCalls>::make(ScopeCalls { .pending = pending });
+        auto calls = Arc<ScopeCalls>::make(
+            ScopeCalls { .pending = pending, .rewrite_second_clear = expected_clear == Blue });
         auto work  = queue.Begin().unwrap();
         auto preparing =
             graph
@@ -1197,9 +1213,13 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         if (pending) EXPECT_EQ(preparing.advance().unwrap(), vk::FrameProgress::Pending);
         ASSERT_EQ(preparing.advance().unwrap(), vk::FrameProgress::Ready);
         auto     program         = preparing.program().unwrap();
-        unsigned expected_scopes = merge && ! green ? 1 : 2;
+        unsigned expected_scopes = merge && expected_clear == Red ? 1 : 2;
         EXPECT_EQ(program.scope_count(), usize(expected_scopes));
         EXPECT_EQ(calls->count, expected_scopes + unsigned(pending));
+        ASSERT_EQ(calls->clear_colors.len(), usize(expected_scopes));
+        EXPECT_EQ(calls->clear_colors[usize()][usize(unsigned(Red))], 1.f);
+        if (expected_scopes == 2)
+            EXPECT_EQ(calls->clear_colors[usize(1)][usize(unsigned(Green))], 1.f);
         if (expected_scopes == 1)
             EXPECT_EQ(program.record_batch(usize(), work).unwrap_err().stage,
                       vk::GraphExecutionStage::Unsupported);
@@ -1210,7 +1230,7 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         ASSERT_EQ(pixels.len(), usize(size * size * 4));
         for (usize i {}; i < pixels.len(); ++i) {
             auto channel = i.to_primitive() % 4;
-            EXPECT_EQ(pixels[i], u8(channel == unsigned(green) || channel == 3 ? 255 : 0));
+            EXPECT_EQ(pixels[i], u8(channel == expected_clear || channel == 3 ? 255 : 0));
         }
     };
     auto stable = compile(true);
@@ -1226,14 +1246,16 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
     }
     EXPECT_TRUE(unused_root);
     EXPECT_TRUE(linked);
-    render(stable, 4, true, true, false);
-    render(compile(false), 4, true, false, true);
-    render(stable, 8, true, false, false);
-    render(stable, 4, false, false, false);
+    auto separate = compile(false);
+    render(stable, 4, true, true, Red);
+    render(separate, 4, true, false, Green);
+    render(stable, 8, true, false, Red);
+    render(separate, 8, true, false, Blue);
+    render(stable, 4, false, false, Red);
     auto execution = renderer.statistics().execution;
-    EXPECT_EQ(execution.frame_preparations, 4u);
-    EXPECT_EQ(execution.native_instantiations, 12u);
-    EXPECT_EQ(execution.native_records, 13u);
+    EXPECT_EQ(execution.frame_preparations, 5u);
+    EXPECT_EQ(execution.native_instantiations, 15u);
+    EXPECT_EQ(execution.native_records, 16u);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(GraphVulkan, DescriptorSnapshot) {
