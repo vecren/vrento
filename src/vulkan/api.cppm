@@ -14,6 +14,7 @@ import :types.texture;
 export import :texture;
 export import :texture.image;
 import :texture.video_playback;
+import :vulkan.memory_usage;
 
 // Export Vulkan FFI symbols for backend consumers.
 export import vvk;
@@ -848,6 +849,11 @@ public:
     }
     const auto& limits() const { return m_limits; }
     const auto& memory_allocator() const { return m_allocator; }
+    auto        create_buffer(const VkBufferCreateInfo& info, vvk::MemoryRequest request = {}) const
+        -> Result<vvk::AllocatedBuffer, vvk::MemoryError> {
+        request.usage_tag = buffer_memory_tag;
+        return m_allocator.create_buffer(info, request);
+    }
     const auto& cmd_pool() const { return m_command_pool; }
     const auto& swapchain() const { return m_swapchain; }
     const auto& out_extent() const { return m_extent; }
@@ -904,7 +910,9 @@ inline bool CreateStagingBuffer(const vvk::MemoryAllocator& allocator, VkDeviceS
     };
     buffer.req_size = ci.size;
 
-    auto allocated = allocator.create_buffer(ci, vvk::MemoryRequest::Upload());
+    auto request      = vvk::MemoryRequest::Upload();
+    request.usage_tag = buffer_memory_tag;
+    auto allocated    = allocator.create_buffer(ci, request);
     if (allocated.is_err()) {
         const auto error = allocated.unwrap_err_unchecked();
         rstd_error("staging allocation failed: kind={}, vk={}",

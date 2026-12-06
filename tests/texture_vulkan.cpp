@@ -624,6 +624,50 @@ TEST(TextureVulkan, ImageStagingRowsAndLeaseLifetime) {
     EXPECT_EQ(uploads.statistics().capacity_bytes, 0u);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
+TEST(TextureVulkan, AccountsDeviceLocalAllocationPurposes) {
+    auto session  = vk::DeviceSession::create().unwrap();
+    auto context  = vk::TextureContext::create(session).unwrap();
+    auto baseline = session.gpu_memory_usage().unwrap().breakdown.unwrap();
+    {
+        tex::TextureDesc desc;
+        desc.extent         = { 32, 32 };
+        desc.memory_purpose = tex::TextureMemoryPurpose::Image;
+        auto image          = context.CreateTexture(desc).unwrap();
+        desc.memory_purpose = tex::TextureMemoryPurpose::GlyphAtlas;
+        auto glyphs         = context.CreateTexture(desc).unwrap();
+        desc.memory_purpose = tex::TextureMemoryPurpose::Unspecified;
+        auto generic        = context.CreateTexture(desc).unwrap();
+        desc.usage          = tex::Usage::ColorAttachment;
+        auto output         = context.CreateTexture(desc).unwrap();
+
+        VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        info.size  = 4096;
+        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        vvk::MemoryRequest request { .required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT };
+        auto               buffer = session.device().create_buffer(info, request).unwrap();
+
+        auto usage  = session.gpu_memory_usage().unwrap();
+        auto memory = usage.breakdown.unwrap();
+        EXPECT_GT(memory.images_bytes, baseline.images_bytes);
+        EXPECT_GT(memory.glyph_atlas_bytes, baseline.glyph_atlas_bytes);
+        EXPECT_GT(memory.render_targets_bytes, baseline.render_targets_bytes);
+        EXPECT_GT(memory.unclassified_bytes, baseline.unclassified_bytes);
+        EXPECT_EQ(memory.buffers_bytes - baseline.buffers_bytes,
+                  buffer.allocation().info().occupied_size);
+        EXPECT_EQ(memory.block_bytes,
+                  memory.images_bytes + memory.glyph_atlas_bytes + memory.render_targets_bytes +
+                      memory.buffers_bytes + memory.unclassified_bytes + memory.pool_free_bytes);
+        if (usage.source == vk::GpuMemorySource::Allocator)
+            EXPECT_EQ(usage.usage_bytes, memory.block_bytes);
+    }
+    auto released = session.gpu_memory_usage().unwrap().breakdown.unwrap();
+    EXPECT_EQ(released.images_bytes, baseline.images_bytes);
+    EXPECT_EQ(released.glyph_atlas_bytes, baseline.glyph_atlas_bytes);
+    EXPECT_EQ(released.render_targets_bytes, baseline.render_targets_bytes);
+    EXPECT_EQ(released.buffers_bytes, baseline.buffers_bytes);
+    EXPECT_EQ(released.unclassified_bytes, baseline.unclassified_bytes);
+}
+
 TEST(TextureVulkan, SamplerAnisotropy) {
     auto             session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto             context = vk::TextureContext::create(session).unwrap();

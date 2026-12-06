@@ -136,7 +136,7 @@ public:
         VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         info.size       = bytes;
         info.usage      = usage;
-        auto allocation = session.device().memory_allocator().create_buffer(info, memory);
+        auto allocation = session.device().create_buffer(info, memory);
         if (allocation.is_err()) {
             auto error = allocation.unwrap_err();
             session.observe_result(error.api_result);

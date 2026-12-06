@@ -3,6 +3,7 @@ module;
 export module vrento:vulkan.device_session;
 export import :vulkan.api;
 export import :resource_registry.graphics;
+import :vulkan.memory_usage;
 import rstd;
 
 using namespace rstd::prelude;
@@ -74,10 +75,16 @@ enum class GpuMemorySource
     Driver,
     Allocator
 };
+struct GpuMemoryBreakdown {
+    VkDeviceSize block_bytes {}, images_bytes {}, glyph_atlas_bytes {}, render_targets_bytes {};
+    VkDeviceSize buffers_bytes {}, unclassified_bytes {}, pool_free_bytes {};
+};
 struct GpuMemoryUsage {
     VkDeviceSize         usage_bytes {};
     Option<VkDeviceSize> budget_bytes;
     GpuMemorySource      source { GpuMemorySource::Allocator };
+    // Device-local blocks owned by the session allocator.
+    Option<GpuMemoryBreakdown> breakdown;
 };
 
 class DeviceSession {
@@ -241,12 +248,30 @@ public:
     // this session's allocator blocks, including retained capacity.
     auto gpu_memory_usage() const -> Option<GpuMemoryUsage> {
         if (! valid() || lost()) return None();
-        auto usage = state_->device.memory_allocator().device_local_memory_usage();
+        const auto& allocator = state_->device.memory_allocator();
+        auto        usage     = allocator.device_local_memory_usage();
         if (! usage) return None();
-        const auto source = usage->source == vvk::MemoryBudgetSource::Driver
-                                ? GpuMemorySource::Driver
-                                : GpuMemorySource::Allocator;
-        return Some(GpuMemoryUsage { usage->usage_bytes, usage->budget_bytes, source });
+        GpuMemoryUsage result { usage->usage_bytes, usage->budget_bytes };
+        if (usage->source == vvk::MemoryBudgetSource::Driver)
+            result.source = GpuMemorySource::Driver;
+        if (auto memory = allocator.device_local_memory_breakdown()) {
+            const auto&        tags = memory->occupied_bytes_by_tag;
+            GpuMemoryBreakdown breakdown { memory->block_bytes,
+                                           tags[image_memory_tag],
+                                           tags[glyph_atlas_memory_tag],
+                                           tags[render_target_memory_tag],
+                                           tags[buffer_memory_tag] };
+            VkDeviceSize       occupied {};
+            for (auto bytes : tags) occupied += bytes;
+            breakdown.unclassified_bytes = occupied - breakdown.images_bytes -
+                                           breakdown.glyph_atlas_bytes -
+                                           breakdown.render_targets_bytes - breakdown.buffers_bytes;
+            breakdown.pool_free_bytes    = breakdown.block_bytes - occupied;
+            if (result.source == GpuMemorySource::Allocator)
+                result.usage_bytes = breakdown.block_bytes;
+            result.breakdown = Some(breakdown);
+        }
+        return Some(result);
     }
     // Pass only results observed from operations on this logical device.
     auto observe_result(VkResult result) const -> VkResult {

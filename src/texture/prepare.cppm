@@ -14,7 +14,8 @@ inline auto describe_image_slot(const ImageHeader& header, ImageSlotDescription 
     desc.extent     = { Count(slot.width), Count(slot.height) };
     desc.mip_levels = header.kind == ImageKind::Video ? 1 : Count(slot.mip_count.to_primitive());
     desc.format     = header.kind == ImageKind::Video ? TextureFormat::RGBA8 : header.format;
-    auto checked    = validate(desc);
+    desc.memory_purpose = TextureMemoryPurpose::Image;
+    auto checked        = validate(desc);
     if (checked.is_err()) return Err(checked.unwrap_err());
     return Ok(rstd::move(desc));
 }

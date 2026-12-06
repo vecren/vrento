@@ -1,6 +1,7 @@
 export module vrento:resource_registry.local_output;
 import rstd;
 import :vulkan.texture;
+import :vulkan.memory_usage;
 import :resource.error;
 
 using namespace rstd::prelude;
@@ -147,8 +148,9 @@ inline auto CreateSessionHeadlessOutput(vulkan::DeviceSession session, unsigned 
     info.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     vvk::MemoryRequest memory;
-    memory.required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    auto allocated  = device.memory_allocator().create_image(info, memory);
+    memory.required  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    memory.usage_tag = vulkan::render_target_memory_tag;
+    auto allocated   = device.memory_allocator().create_image(info, memory);
     if (allocated.is_err()) {
         auto error = allocated.unwrap_err();
         session.observe_result(error.api_result);

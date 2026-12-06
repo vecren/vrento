@@ -101,7 +101,7 @@ private:
             .size  = m_size,
             .usage = DestinationUsage(),
         };
-        auto buffer = m_device.memory_allocator().create_buffer(buffer_info);
+        auto buffer = m_device.create_buffer(buffer_info);
         if (buffer.is_err())
             return Err(BackendError { "allocate buffer page"_Str,
                                       BackendCause::Memory(buffer.unwrap_err()) });
@@ -174,8 +174,7 @@ private:
         VkBufferCreateInfo info { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                   .size  = m_size,
                                   .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT };
-        auto               allocated =
-            m_device.memory_allocator().create_buffer(info, vvk::MemoryRequest::Upload());
+        auto               allocated = m_device.create_buffer(info, vvk::MemoryRequest::Upload());
         if (allocated.is_err())
             return Err(BackendError { "allocate staging buffer"_Str,
                                       BackendCause::Memory(allocated.unwrap_err()) });

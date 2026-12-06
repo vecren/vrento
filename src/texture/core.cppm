@@ -107,13 +107,22 @@ struct Identity {
     Serial      device {}, epoch {}, resource {};
     friend bool operator==(const Identity&, const Identity&) = default;
 };
+enum class TextureMemoryPurpose
+{
+    Unspecified,
+    Image,
+    GlyphAtlas,
+    RenderTarget
+};
 struct TextureDesc {
     Dimension     dimension { Dimension::D2 };
     Extent        extent;
     Count         mip_levels { 1 }, layers { 1 }, samples { 1 };
     TextureFormat format { TextureFormat::RGBA8 };
     Usage         usage { Usage::Sampled | Usage::TransferDestination };
-    friend bool   operator==(const TextureDesc&, const TextureDesc&) = default;
+    // Allocation accounting only. Unspecified uses the Vulkan attachment usage when present.
+    TextureMemoryPurpose memory_purpose { TextureMemoryPurpose::Unspecified };
+    friend bool          operator==(const TextureDesc&, const TextureDesc&) = default;
 };
 struct Range {
     Aspect      aspect { Aspect::Color };

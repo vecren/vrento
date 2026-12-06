@@ -3,6 +3,7 @@ export import :texture;
 export import :texture.prepare;
 export import :vulkan.device_session;
 import :vulkan.graph_probe;
+import :vulkan.memory_usage;
 import rstd;
 
 using namespace rstd::prelude;
@@ -1781,7 +1782,20 @@ auto TextureContext::CreateTexture(const tex::TextureDesc& desc)
     info.tiling      = VK_IMAGE_TILING_OPTIMAL;
     info.usage       = image_usage(desc.usage);
     if (desc.dimension == tex::Dimension::Cube) info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    auto allocation = session().device().memory_allocator().create_image(info);
+    vvk::MemoryRequest memory;
+    switch (desc.memory_purpose) {
+    case tex::TextureMemoryPurpose::Unspecified:
+        if (tex::has(desc.usage, tex::Usage::ColorAttachment) ||
+            tex::has(desc.usage, tex::Usage::DepthAttachment))
+            memory.usage_tag = render_target_memory_tag;
+        break;
+    case tex::TextureMemoryPurpose::Image: memory.usage_tag = image_memory_tag; break;
+    case tex::TextureMemoryPurpose::GlyphAtlas: memory.usage_tag = glyph_atlas_memory_tag; break;
+    case tex::TextureMemoryPurpose::RenderTarget:
+        memory.usage_tag = render_target_memory_tag;
+        break;
+    }
+    auto allocation = session().device().memory_allocator().create_image(info, memory);
     if (allocation.is_err()) {
         auto error = allocation.unwrap_err();
         session().observe_result(error.api_result);
