@@ -16,6 +16,7 @@ using namespace rstd::literals;
 using rstd::collections::BTreeSet;
 using rstd::ffi::CStr;
 using rstd::ffi::CString;
+using rstd::sync::atomic::Ordering;
 using namespace vrento::vulkan;
 
 #include "ExtensionNames.hpp"
@@ -507,6 +508,7 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         if (result != VK_SUCCESS)
             return Err(BackendError { "create swapchain"_Str, BackendCause::Native(result) });
         device.set_out_extent(device.m_swapchain.extent());
+        device.m_swapchain_image_pixel_bytes.store(u64(device.m_swapchain.image_pixel_bytes()), Ordering::Relaxed);
     }
     {
         VkCommandPoolCreateInfo info { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -554,11 +556,13 @@ auto Device::recreateSwapchainResult(VkSurfaceKHR surface, VkExtent2D extent,
                                      SwapchainOptions options) -> VkResult {
     auto result =
         observe_result(Swapchain::CreateResult(*this, surface, extent, m_swapchain, options));
+    m_swapchain_image_pixel_bytes.store(u64(m_swapchain.image_pixel_bytes()), Ordering::Relaxed);
     if (result == VK_SUCCESS) set_out_extent(m_swapchain.extent());
     return result;
 }
 
 void Device::releaseSwapchain() {
     m_swapchain.reset();
+    m_swapchain_image_pixel_bytes.store(u64 {}, Ordering::Relaxed);
     m_extent = {};
 }

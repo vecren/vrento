@@ -122,6 +122,17 @@ const vvk::SwapchainKHR& Swapchain::handle() const { return m_handle; }
 VkFormat                 Swapchain::format() const { return m_format.format; }
 VkExtent2D               Swapchain::extent() const { return m_extent; }
 
+auto Swapchain::image_pixel_bytes() const -> VkDeviceSize {
+    if (m_images.is_empty()) return 0;
+    auto pixel_format = texture_format(format());
+    if (pixel_format.is_err()) return 0;
+    const auto layout = vrento::texture::format_layout(pixel_format.unwrap());
+    const auto columns = (VkDeviceSize(m_extent.width) + layout.block_width - 1) / layout.block_width;
+    const auto rows = (VkDeviceSize(m_extent.height) + layout.block_height - 1) / layout.block_height;
+    const auto bytes = u128(columns) * u128(rows) * u128(layout.block_bytes) * u128(m_images.len().to_primitive());
+    return bytes <= u128(~VkDeviceSize {}) ? VkDeviceSize(bytes.to_primitive()) : 0;
+}
+
 slice<ImageParameters> Swapchain::images() const { return m_images.as_slice(); }
 
 VkPresentModeKHR Swapchain::presentMode() const { return m_present_mode; }

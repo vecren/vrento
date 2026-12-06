@@ -7,6 +7,8 @@ import :vulkan.api;
 import :types.texture;
 import rstd;
 
+using namespace rstd::prelude;
+
 namespace vrento::vulkan
 {
 VkFormat ToVkType(TextureFormat format) {
@@ -34,6 +36,21 @@ VkFormat ToVkType(TextureFormat format) {
     }
     rstd_assert(false);
     return VK_FORMAT_UNDEFINED;
+}
+
+auto texture_format(VkFormat format) -> Result<TextureFormat, texture::Error> {
+    constexpr TextureFormat values[] {
+        TextureFormat::BC1,     TextureFormat::BC2,        TextureFormat::BC3,
+        TextureFormat::RGB8,    TextureFormat::RGBA8,      TextureFormat::RG8,
+        TextureFormat::R8,      TextureFormat::D32F,       TextureFormat::RGBA8_SRGB,
+        TextureFormat::RGBA32F, TextureFormat::BGRA8,      TextureFormat::BGRA8_SRGB,
+        TextureFormat::RGBA16F, TextureFormat::R11G11B10F, TextureFormat::R16F,
+        TextureFormat::R32F,    TextureFormat::D32FS8,     TextureFormat::BC3_SRGB,
+        TextureFormat::S8_UINT, TextureFormat::D24S8
+    };
+    for (auto value : values)
+        if (ToVkType(value) == format) return Ok(TextureFormat(value));
+    return Err(texture::Error { texture::ErrorKind::Unsupported });
 }
 
 VkSamplerAddressMode ToVkType(TextureWrap wrap) {

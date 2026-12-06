@@ -622,6 +622,7 @@ public:
     const vvk::SwapchainKHR& handle() const;
     VkFormat                 format() const;
     VkExtent2D               extent() const;
+    auto                     image_pixel_bytes() const -> VkDeviceSize;
     VkPresentModeKHR         presentMode() const;
     VkCompositeAlphaFlagBitsKHR composite_alpha() const;
     auto                     present_timing() const -> SwapchainPresentTiming { return m_present_timing; }
@@ -647,6 +648,7 @@ private:
 VkFormat             ToVkType(TextureFormat);
 VkSamplerAddressMode ToVkType(TextureWrap);
 VkFilter             ToVkType(TextureFilter);
+auto                 texture_format(VkFormat format) -> Result<TextureFormat, texture::Error>;
 
 struct ImageUploadTicket {
     u64 value { 0 };
@@ -856,6 +858,9 @@ public:
     }
     const auto& cmd_pool() const { return m_command_pool; }
     const auto& swapchain() const { return m_swapchain; }
+    auto swapchain_image_pixel_bytes() const -> VkDeviceSize {
+        return m_swapchain_image_pixel_bytes.load(Ordering::Relaxed).to_primitive();
+    }
     const auto& out_extent() const { return m_extent; }
     const auto& capabilities() const { return m_capabilities; }
     void        set_out_extent(VkExtent2D v) { m_extent = v; }
@@ -888,6 +893,8 @@ private:
     Vec<CString>           m_enabled_device_extensions;
 
     Swapchain m_swapchain;
+    // Memory diagnostics can sample while the surface owner replaces the swapchain.
+    Atomic<u64> m_swapchain_image_pixel_bytes {};
 
     vvk::CommandPool m_command_pool;
 

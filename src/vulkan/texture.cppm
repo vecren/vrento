@@ -103,20 +103,6 @@ inline auto image_usage(tex::Usage usage) -> VkImageUsageFlags {
     if (tex::has(usage, tex::Usage::Storage)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     return flags;
 }
-inline auto texture_format(VkFormat format) -> Result<TextureFormat, tex::Error> {
-    TextureFormat values[] {
-        TextureFormat::BC1,     TextureFormat::BC2,        TextureFormat::BC3,
-        TextureFormat::RGB8,    TextureFormat::RGBA8,      TextureFormat::RG8,
-        TextureFormat::R8,      TextureFormat::D32F,       TextureFormat::RGBA8_SRGB,
-        TextureFormat::RGBA32F, TextureFormat::BGRA8,      TextureFormat::BGRA8_SRGB,
-        TextureFormat::RGBA16F, TextureFormat::R11G11B10F, TextureFormat::R16F,
-        TextureFormat::R32F,    TextureFormat::D32FS8, TextureFormat::BC3_SRGB,
-        TextureFormat::S8_UINT, TextureFormat::D24S8
-    };
-    for (auto value : values)
-        if (ToVkType(value) == format) return Ok(TextureFormat(value));
-    return Err(tex::Error { tex::ErrorKind::Unsupported });
-}
 struct NativeTextureStates {
     // States and the slot use the associated StorageState lock. The slot is only valid
     // for the TextureRecording whose identity matches StorageState::recording.

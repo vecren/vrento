@@ -85,6 +85,8 @@ struct GpuMemoryUsage {
     GpuMemorySource      source { GpuMemorySource::Allocator };
     // Device-local blocks owned by the session allocator.
     Option<GpuMemoryBreakdown> breakdown;
+    // Swapchain image payload, excluding layout padding and driver overhead.
+    VkDeviceSize swapchain_pixel_bytes {};
 };
 
 class DeviceSession {
@@ -254,6 +256,7 @@ public:
         GpuMemoryUsage result { usage->usage_bytes, usage->budget_bytes };
         if (usage->source == vvk::MemoryBudgetSource::Driver)
             result.source = GpuMemorySource::Driver;
+        result.swapchain_pixel_bytes = state_->device.swapchain_image_pixel_bytes();
         if (auto memory = allocator.device_local_memory_breakdown()) {
             const auto&        tags = memory->occupied_bytes_by_tag;
             GpuMemoryBreakdown breakdown { memory->block_bytes,
