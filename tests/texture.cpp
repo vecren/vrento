@@ -172,6 +172,26 @@ auto FakeQueue::Submit(Submission work) -> Result<SubmissionToken, Error> {
     return Ok(SubmissionToken(rstd::sync::Arc<dyn<Dependency>>::make(
         FakeDependency { progress.clone(), progress->submitted })));
 }
+TEST(Texture, UploadPayloadSharesAllocatorOwnedBytes) {
+    using rstd::alloc::SharedPoolAllocator;
+    using rstd::alloc::VirtualMemoryAllocator;
+    auto allocator = SharedPoolAllocator<VirtualMemoryAllocator>::try_make().unwrap();
+    const auto before = allocator.statistics().live_bytes;
+    {
+        auto buffer = rstd::bytes::BytesMut::try_with_capacity_in(usize(4), allocator.clone()).unwrap();
+        buffer.resize(usize(4), u8(17));
+        auto bytes = buffer.freeze();
+        const auto *address = bytes.data();
+        TextureUploadPayload payload(rstd::move(bytes));
+        auto shared = payload.clone();
+        payload = {};
+        EXPECT_EQ(shared.as_slice().as_raw_ptr(), address);
+        EXPECT_EQ(shared[usize(3)], u8(17));
+        EXPECT_GT(allocator.statistics().live_bytes, before);
+    }
+    EXPECT_EQ(allocator.statistics().live_bytes, before);
+}
+
 TEST(Texture, PublicApi) {
     FakeDevice  receiver;
     auto        api = dyn<TextureDevice>::from_ref(receiver);

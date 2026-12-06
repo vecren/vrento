@@ -567,26 +567,24 @@ struct BackendAccess {
     }
 };
 class TextureUploadPayload {
-    struct Storage {
-        Vec<u8>            owned;
-        Option<Arc<Image>> image;
-        usize              slot {}, mip {};
-        explicit Storage(Vec<u8> bytes): owned(rstd::move(bytes)) {}
-        Storage(Arc<Image> source, usize source_slot, usize source_mip)
-            : image(Some(rstd::move(source))), slot(source_slot), mip(source_mip) {}
+    struct ImageView {
+        Arc<Image> image;
+        usize      slot, mip;
         auto bytes() const -> slice<u8> {
-            if (! image) return owned.as_slice();
-            const auto& data = (*image)->slots[slot].mipmaps[mip];
+            const auto& data = image->slots[slot].mipmaps[mip];
             return slice<u8>::from_raw_parts(reinterpret_cast<const byte*>(data.data.get()),
                                              usize(data.size.to_primitive()));
         }
     };
-    Option<Arc<Storage>> storage_;
-    explicit TextureUploadPayload(Arc<Storage> storage): storage_(Some(rstd::move(storage))) {}
+    rstd::bytes::Bytes     owned_;
+    Option<Arc<ImageView>> image_;
+    explicit TextureUploadPayload(Arc<ImageView> image): image_(Some(rstd::move(image))) {}
 
 public:
     TextureUploadPayload() = default;
-    TextureUploadPayload(Vec<u8> bytes): storage_(Some(Arc<Storage>::make(rstd::move(bytes)))) {}
+    TextureUploadPayload(rstd::bytes::Bytes bytes): owned_(rstd::move(bytes)) {}
+    TextureUploadPayload(Vec<u8> bytes)
+        : TextureUploadPayload(rstd::bytes::Bytes::from_vec(rstd::move(bytes))) {}
     TextureUploadPayload(const TextureUploadPayload&)                    = delete;
     auto operator=(const TextureUploadPayload&) -> TextureUploadPayload& = delete;
     TextureUploadPayload(TextureUploadPayload&&)                         = default;
@@ -599,14 +597,14 @@ public:
             return Err(Error { ErrorKind::Invalid });
         const auto& data = image->slots[slot].mipmaps[mip];
         if (! data.data || data.size <= isize()) return Err(Error { ErrorKind::Invalid });
-        return Ok(TextureUploadPayload(Arc<Storage>::make(rstd::move(image), slot, mip)));
+        return Ok(TextureUploadPayload(Arc<ImageView>::make(ImageView { rstd::move(image), slot, mip })));
     }
-    auto as_slice() const -> slice<u8> { return storage_ ? (*storage_)->bytes() : slice<u8> {}; }
+    auto as_slice() const -> slice<u8> { return image_ ? (*image_)->bytes() : owned_.as_slice(); }
     auto len() const -> usize { return as_slice().len(); }
     bool is_empty() const { return len() == usize(); }
     auto operator[](usize index) const -> u8 { return as_slice()[index]; }
     auto clone() const -> TextureUploadPayload {
-        return storage_ ? TextureUploadPayload(storage_->clone()) : TextureUploadPayload {};
+        return image_ ? TextureUploadPayload(image_->clone()) : TextureUploadPayload(owned_.clone());
     }
 };
 struct TextureUpload {
