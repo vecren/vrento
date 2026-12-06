@@ -32,12 +32,25 @@ struct GraphicsAttachment {
     AttachmentStore          store { AttachmentStore::Store };
     array<float, 4>          clear {};
     GraphIndex               stencil {};
+    Option<AttachmentLoad>   stencil_load;
+    Option<AttachmentStore>  stencil_store;
+    Option<texture::Aspect>   aspect;
+    auto depth_aspects() const -> GraphIndex {
+        if (aspect) return texture::aspect_mask(*aspect);
+        const auto resource = target.texture();
+        if (resource && resource->definition().definition)
+            return texture::aspect_mask(
+                texture::format_aspect(resource->definition().definition->format));
+        return texture::aspect_mask(texture::Aspect::Depth);
+    }
     auto                     clone() const -> GraphicsAttachment {
-        return { target.clone(), previous.clone(), load, store, clear, stencil };
+        return { target.clone(), previous.clone(), load, store, clear,
+                 stencil, stencil_load, stencil_store, aspect };
     }
     auto execution() const -> GraphAttachment {
         auto version = target.version();
-        return { version.resource, version.version, load, store, clear, stencil };
+        return { version.resource, version.version, load, store, clear, stencil, {},
+                 stencil_load, stencil_store };
     }
 };
 struct GraphicsAttachments {
@@ -112,9 +125,10 @@ inline auto graphics_io(const GraphicsPassResources& resources, GraphSerial kind
         if (! value) return;
         auto       usage  = depth ? PassUsage::DepthAttachment : PassUsage::ColorAttachment;
         auto       stages = depth ? PassStages::Depth : PassStages::Color;
-        GraphRange range { .aspect = depth ? 2u : 1u };
-        if (value->load == AttachmentLoad::Load && value->previous) {
-            io.inputs.push({ value->previous->clone(), usage, stages, range });
+        GraphRange range { .aspect = depth ? value->depth_aspects() : 1u };
+        const auto load = value->execution().load_aspects(range.aspect);
+        if (load && value->previous) {
+            io.inputs.push({ value->previous->clone(), usage, stages, { .aspect = load } });
             io.storage.push({ value->target.clone(), value->previous->clone() });
         }
         io.outputs.push({ value->target.clone(), usage, stages, range });
@@ -142,7 +156,12 @@ inline auto resolve_graphics_inputs(const fg::FrameGraphBuilder& graph, PassId i
         auto node = graph.find_version(*version);
         if (! node || node->writer != Some(PassId(id)))
             return Err(GraphError { GraphErrorKind::MissingProducer, id, version->resource });
-        if (value.load == AttachmentLoad::Load) {
+        const bool depth = attachment == &resources.attachments.depth;
+        if (depth && ! value.aspect) {
+            const auto* resource = graph.find_resource(version->resource);
+            value.aspect = Some(texture::Aspect(resource->aspects));
+        }
+        if (value.execution().load_aspects(depth ? value.depth_aspects() : 1u)) {
             if (! node->previous)
                 return Err(GraphError { GraphErrorKind::MissingProducer, id, version->resource });
             auto previous = pass::ContentRef::bind(
@@ -163,7 +182,8 @@ inline auto validate_graphics(const GraphicsPassResources& resources) -> Result<
         if (! *attachment) continue;
         const auto& value = **attachment;
         if (! value.target.valid()) return Err(GraphError { GraphErrorKind::MissingResource });
-        if (value.load == AttachmentLoad::Load &&
+        const bool depth = attachment == &resources.attachments.depth;
+        if (value.execution().load_aspects(depth ? value.depth_aspects() : 1u) &&
             (! value.previous ||
              value.previous->version().resource != value.target.version().resource))
             return Err(GraphError { GraphErrorKind::MissingProducer });

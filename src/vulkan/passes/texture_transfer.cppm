@@ -123,23 +123,26 @@ auto TextureTransferBackend::Prepare(const PassExecutionInfo&   pass,
         return unsupported();
     const auto &source_desc = src->texture().description(),
                &target_desc = dst->texture().description();
-    auto a                  = graph_texture::format_layout(source_desc.format),
-         b                  = graph_texture::format_layout(target_desc.format);
+    const auto aspect        = graph_texture::Aspect(read.range.aspect);
+    const auto mask          = read.range.aspect;
+    if ((mask & ~graph_texture::aspect_mask(source.aspect)) ||
+        (mask & ~graph_texture::aspect_mask(target.aspect)))
+        return unsupported();
+    auto a = graph_texture::format_layout(source_desc.format, aspect),
+         b = graph_texture::format_layout(target_desc.format, aspect);
     auto from               = graph_texture::mip_extent(source_desc, source.first_mip),
          to                 = graph_texture::mip_extent(target_desc, target.first_mip);
     if (from != to || source_desc.samples != target_desc.samples ||
         a.block_width != b.block_width || a.block_height != b.block_height ||
-        a.block_bytes != b.block_bytes || a.aspect != b.aspect ||
-        (a.aspect == graph_texture::Aspect::Depth && source_desc.format != target_desc.format))
+        ! a.block_bytes || a.block_bytes != b.block_bytes || a.aspect != b.aspect ||
+        (graph_texture::is_depth_stencil(aspect) && source_desc.format != target_desc.format))
         return unsupported();
     VkImageCopy region {};
-    auto        aspect = source.aspect == graph_texture::Aspect::Depth ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                                       : VK_IMAGE_ASPECT_COLOR_BIT;
     region.srcSubresource = {
-        VkImageAspectFlags(aspect), source.first_mip, source.first_layer, read.range.layer_count
+        texture_aspects(aspect), source.first_mip, source.first_layer, read.range.layer_count
     };
     region.dstSubresource = {
-        VkImageAspectFlags(aspect), target.first_mip, target.first_layer, write.range.layer_count
+        texture_aspects(aspect), target.first_mip, target.first_layer, write.range.layer_count
     };
     region.extent = { from.width, from.height, 1 };
     return Ok(rstd::sync::Arc<dyn<VulkanPass>>::make(TextureTransferPrepared {

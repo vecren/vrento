@@ -762,6 +762,159 @@ TEST(VulkanRenderer, PreparingScopeDoesNotAcquireAttachmentAccess) {
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 
+TEST(VulkanRenderer, GraphicsScopeRecognizesStencilFormatsAndMatchingSamples) {
+    namespace tex = vrento::texture;
+    using vrento::TextureFormat;
+    auto created = vk::DeviceSession::create({ .validation = true });
+    if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
+    auto session = created.unwrap();
+    auto queue   = vk::TextureContext::create(session).unwrap();
+    auto view = [&](TextureFormat format, tex::Usage usage, tex::Count samples,
+                    tex::Aspect aspect) -> tex::TextureViewRef {
+        const tex::TextureDesc desc {
+            .extent = { 4, 4 }, .samples = samples, .format = format, .usage = usage
+        };
+        if (queue.QuerySupport(desc).is_err()) return {};
+        return queue.CreateView(queue.CreateTexture(desc).unwrap(),
+                                { tex::Dimension::D2, { aspect } }).unwrap();
+    };
+    auto color = view(TextureFormat::RGBA8, tex::Usage::ColorAttachment, 4, tex::Aspect::Color);
+    auto resolve = view(TextureFormat::RGBA8, tex::Usage::ColorAttachment, 1, tex::Aspect::Color);
+    vk::GraphicsScopeCache cache;
+    auto prepare = [&](const tex::TextureViewRef& depth, bool msaa) {
+        vk::GraphicsDescription graphics;
+        graphics.depth = Some(vk::GraphAttachment {
+            .resource = { 1, 93 }, .load = vk::AttachmentLoad::Clear,
+            .store = vk::AttachmentStore::Discard, .clear = { 0.75f, 0.f, 0.f, 0.f }, .stencil = 37,
+            .stencil_load = Some(vk::AttachmentLoad::Clear),
+            .stencil_store = Some(vk::AttachmentStore::Store)
+        });
+        if (msaa) {
+            graphics.color = Some(vk::GraphAttachment { { 2, 93 } });
+            graphics.resolve = Some(vk::GraphAttachment { { 3, 93 }, 1, vk::AttachmentLoad::Discard });
+        }
+        vk::PassExecutionInfo pass { .id = { 1 }, .graphics = Some(graphics) };
+        pass.uses.push({ { 1, 93 }, 1, vk::GraphAccess::Write, vk::PassUsage::DepthAttachment,
+                         vk::PassStages::Depth, { .aspect = tex::aspect_mask(
+                             tex::format_aspect(depth.texture().description().format)) } });
+        if (msaa)
+            for (auto i : array<unsigned, 2> { 2u, 3u })
+                pass.uses.push({ { i, 93 }, 1, vk::GraphAccess::Write,
+                                 vk::PassUsage::ColorAttachment, vk::PassStages::Color });
+        auto layout = vk::GraphBindingLayout::for_pass(93, pass);
+        vk::GraphBindings bindings(layout);
+        auto bind = [&](usize index, const tex::TextureViewRef& attachment) {
+            bindings.bind(pass.uses[index].binding,
+                          Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(attachment)))
+                .unwrap();
+        };
+        bind(usize(0), depth);
+        if (msaa) {
+            bind(usize(1), color);
+            bind(usize(2), resolve);
+        }
+        const auto plan = vk::detail::GraphicsScopePlan::compile(*pass.graphics);
+        return cache.Prepare(*pass.graphics, { session, bindings, {}, { &*pass.graphics, &plan } });
+    };
+    bool combined = false;
+    for (auto format : array<TextureFormat, 4> { TextureFormat::D32F, TextureFormat::D24S8,
+                                                TextureFormat::D32FS8, TextureFormat::S8_UINT }) {
+        const auto aspect = tex::format_aspect(format);
+        auto single = view(format, tex::Usage::DepthAttachment, 1, aspect);
+        if (! single.valid()) continue;
+        combined |= aspect == tex::Aspect::DepthStencil;
+        auto prepared = prepare(single, false).unwrap().take_ready();
+        auto info = prepared->Info();
+        EXPECT_EQ(info.signature.depth_format, vk::ToVkType(format));
+        EXPECT_EQ(info.signature.depth_load_op, aspect == tex::Aspect::Stencil
+                      ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR);
+        EXPECT_EQ(info.signature.depth_stencil_load_op, aspect == tex::Aspect::Depth
+                      ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR);
+        EXPECT_EQ(info.signature.depth_stencil_store_op, aspect == tex::Aspect::Depth
+                      ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
+        EXPECT_EQ(info.clear[usize()].depthStencil.stencil, 37u);
+        auto work = queue.Begin().unwrap();
+        work.commands()->UseTexture({ single, tex::Access::DepthAttachment, tex::Stages::Depth })
+            .unwrap();
+        auto command = vk::native_recording(work, session).unwrap();
+        VkRenderPassBeginInfo begin { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                                    .renderPass = info.render_pass,
+                                    .framebuffer = info.framebuffer,
+                                    .renderArea = info.area,
+                                    .clearValueCount = info.clear_count,
+                                    .pClearValues = info.clear.data() };
+        const auto& dispatch = session.device().handle().Dispatch();
+        dispatch.vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        dispatch.vkCmdEndRenderPass(command);
+        work.retain(rstd::move(prepared));
+        queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
+        if (color.valid() && resolve.valid()) {
+            EXPECT_TRUE(prepare(single, true).is_err());
+            auto multi = view(format, tex::Usage::DepthAttachment, 4, aspect);
+            if (! multi.valid()) continue;
+            auto msaa = prepare(multi, true).unwrap().take_ready()->Info();
+            EXPECT_EQ(msaa.signature.samples, VK_SAMPLE_COUNT_4_BIT);
+            EXPECT_TRUE(msaa.signature.has_resolve_attachment);
+        }
+    }
+    EXPECT_TRUE(combined);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
+TEST(VulkanRenderer, GraphLoadsStoredStencilAfterDepthDiscard) {
+    namespace tex = vrento::texture;
+    using vrento::TextureFormat;
+    auto created = vk::DeviceSession::create({ .validation = true });
+    if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
+    auto session = created.unwrap();
+    auto queue   = vk::TextureContext::create(session).unwrap();
+    tex::TextureDesc image { .extent = { 4, 4 }, .format = TextureFormat::D24S8,
+                             .usage = tex::Usage::DepthAttachment };
+    if (queue.QuerySupport(image).is_err()) image.format = TextureFormat::D32FS8;
+    auto view = queue.CreateView(queue.CreateTexture(image).unwrap(),
+                                 { tex::Dimension::D2, { tex::Aspect::DepthStencil } }).unwrap();
+
+    fg::FrameGraphBuilder builder(94);
+    auto target = builder.create_resource({ .id = { 1, 94 },
+                                           .aspects = tex::aspect_mask(tex::Aspect::DepthStencil) })
+                      .unwrap();
+    auto previous = vrento::pass::ContentRef::bind(builder, target).unwrap();
+    Vec<vk::PassInput> descriptions;
+    for (auto load : array<vk::AttachmentLoad, 2> { vk::AttachmentLoad::Clear,
+                                                    vk::AttachmentLoad::Load }) {
+        auto id = builder.add_pass({ descriptions.len().to_primitive() + 1 }).unwrap();
+        auto output = vrento::pass::ContentRef::write(builder, id, previous).unwrap();
+        vk::GraphicsClearDesc clear;
+        clear.resources.attachments.depth = Some(vk::GraphicsAttachment {
+            .target = output.clone(),
+            .load = vk::AttachmentLoad::Discard, .store = vk::AttachmentStore::Discard,
+            .stencil = 37, .stencil_load = Some(vk::AttachmentLoad(load)),
+            .stencil_store = Some(vk::AttachmentStore::Store)
+        });
+        clear.resources = vk::resolve_graphics_inputs(builder, id, rstd::move(clear.resources))
+                              .unwrap();
+        descriptions.push(vk::declare_input(builder, id, rstd::move(clear)).unwrap());
+        previous = rstd::move(output);
+    }
+    auto graph = rstd::move(builder).finish().unwrap();
+    vk::Renderer renderer(session);
+    vk::register_graphics_factories(renderer).unwrap();
+    renderer.compile(graph, rstd::move(descriptions)).unwrap();
+    vrento_test::BindingSources bindings;
+    bindings.add(target.resource, Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(view)));
+    auto frame =
+        renderer.compiled()
+            ->instantiate(bindings.for_layout(renderer.compiled()->description().binding_layout()),
+                          {},
+                          Box<dyn<vk::GraphicsScopeBackend>>::make(vk::GraphicsScopeCache {}))
+            .unwrap()
+            .take_ready();
+    auto work = queue.Begin().unwrap();
+    ASSERT_TRUE(frame.record(work).is_ok());
+    queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+
 TEST(VulkanRenderer, GraphicsScopePoolRotationKeepsPixelsAndFrameInputs) {
     namespace tex = vrento::texture;
     auto created = vk::DeviceSession::create({ .validation = true });
@@ -1410,6 +1563,50 @@ TEST(PassInputs, DiscardedOutputCannotSupplyLaterContents) {
     vk::declare_input(graph, { 1 }, rstd::move(clear)).unwrap();
     vk::declare_texture_copy(graph, { 2 }, output, target).unwrap();
     EXPECT_EQ(rstd::move(graph).finish().unwrap_err().kind, fg::ErrorKind::Undefined);
+}
+
+TEST(PassInputs, DepthStencilGraphPreservesOnlyTheStoredAspect) {
+    namespace tex = vrento::texture;
+    const auto stencil = tex::aspect_mask(tex::Aspect::Stencil);
+    const auto depth   = tex::aspect_mask(tex::Aspect::Depth);
+    for (bool load_depth : array<bool, 2> { false, true }) {
+        fg::FrameGraphBuilder graph(715);
+        auto initial = graph.create_resource({ .id = { 1, 715 }, .aspects = depth | stencil }).unwrap();
+        Vec<vk::PassInput> passes;
+        auto previous = pass::ContentRef::bind(graph, initial).unwrap();
+        for (auto i : array<fg::Serial, 2> { 1u, 2u }) {
+            auto id = graph.add_pass({ i }).unwrap();
+            auto output = pass::ContentRef::write(graph, id, previous).unwrap();
+            vk::GraphicsClearDesc desc;
+            desc.resources.attachments.depth = Some(vk::GraphicsAttachment {
+                .target = output.clone(), .previous = Some(previous.clone()),
+                .load = load_depth && i == 2 ? vk::AttachmentLoad::Load : vk::AttachmentLoad::Discard,
+                .store = vk::AttachmentStore::Discard, .stencil = 37,
+                .stencil_load = Some(i == 1 ? vk::AttachmentLoad::Clear : vk::AttachmentLoad::Load),
+                .stencil_store = Some(vk::AttachmentStore::Store),
+                .aspect = Some(tex::Aspect::DepthStencil)
+            });
+            passes.push(vk::declare_input(graph, id, rstd::move(desc)).unwrap());
+            previous = rstd::move(output);
+        }
+        auto built = rstd::move(graph).finish();
+        if (load_depth) {
+            ASSERT_TRUE(built.is_err());
+            EXPECT_EQ(built.unwrap_err().kind, fg::ErrorKind::Undefined);
+        } else {
+            ASSERT_TRUE(built.is_ok());
+            auto original = built.unwrap();
+            auto encoded = fg::encode_frame_graph(original).unwrap();
+            auto decoded = fg::decode_frame_graph(encoded.as_slice()).unwrap();
+            EXPECT_EQ(decoded.find_version({ initial.resource, 1 })->discarded_aspects, depth);
+            EXPECT_EQ(decoded.find_pass({ 2 })->uses[usize(0)].range.aspect, stencil);
+            EXPECT_TRUE(decoded.find_version(previous.version())->same_storage);
+            Vec<vk::PassExecutionInfo> execution;
+            for (const auto& pass : passes)
+                execution.push(pass.lower(decoded).unwrap());
+            EXPECT_TRUE(vk::VulkanPassSet::associate(decoded, rstd::move(execution)).is_ok());
+        }
+    }
 }
 } // namespace vrento_test::pass_inputs
 

@@ -393,11 +393,13 @@ public:
         data_.passes[usize(p)].uses.push({ id, output, Access::Write, range });
         return Ok(id);
     }
-    auto set_contents_available(ResourceVersion output, bool available) -> Result<empty, Error> {
+    auto set_contents_available(ResourceVersion output, bool available, Index discarded_aspects = 0)
+        -> Result<empty, Error> {
         auto index = version_index(output);
         if (index == invalid_index || ! data_.versions[usize(index)].writer)
             return Err(Error { ErrorKind::MissingProducer, {}, output.resource });
         data_.versions[usize(index)].available = available;
+        data_.versions[usize(index)].discarded_aspects = discarded_aspects;
         return Ok(empty {});
     }
     auto reuse_storage(ResourceVersion output) -> Result<empty, Error> {
@@ -548,6 +550,11 @@ auto FrameGraph::analyze(const FrameGraphData& data, const Lookup& lookup, Limit
             return Err(Error { ErrorKind::MissingProducer, {}, v.id.resource });
         if (! v.id.version && v.available != data.resources[usize(r)].imported)
             return Err(Error { ErrorKind::Invalid, {}, v.id.resource });
+        const auto& resource = data.resources[usize(r)];
+        if (v.discarded_aspects &&
+            (! v.writer || ! v.available || resource.kind != ResourceKind::Texture ||
+             (v.discarded_aspects & ~resource.aspects)))
+            return Err(Error { ErrorKind::Invalid, {}, v.id.resource });
         if (v.previous &&
             (v.previous->resource != v.id.resource || v.previous->version >= v.id.version))
             return Err(Error { ErrorKind::Invalid, {}, v.id.resource });
@@ -648,9 +655,12 @@ auto FrameGraph::analyze(const FrameGraphData& data, const Lookup& lookup, Limit
             if (! node.writer) return resource.imported;
             auto kind = resource.kind;
             for (auto written : writes[usize(v)]) {
+                auto discarded = written;
+                if (node.available) discarded.aspect &= node.discarded_aspects;
                 Vec<ResourceRange> remainder;
                 for (auto part : uncovered) {
-                    if (! node.available && overlaps(kind, part, written)) return false;
+                    if ((! node.available || discarded.aspect) && overlaps(kind, part, discarded))
+                        return false;
                     auto pieces = subtract_range(kind, part, written);
                     remainder.extend_from_slice(pieces.as_slice());
                 }

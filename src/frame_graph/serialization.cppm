@@ -85,8 +85,14 @@ inline auto encode_frame_graph(const FrameGraph& graph, Limits limits = {})
     auto checked = graph.check_limits(limits);
     if (checked.is_err()) return Err(checked.unwrap_err());
     FrameGraphEncoder out(limits.encoded_bytes);
+    Index schema = 1;
+    for (const auto& version : graph.versions())
+        if (version.discarded_aspects) {
+            schema = 2;
+            break;
+        }
     out.integer(0x47465256, 4);
-    out.integer(1, 4);
+    out.integer(schema, 4);
     out.integer(graph.scope(), 8);
     out.integer(graph.resources().len().to_primitive(), 4);
     out.integer(graph.versions().len().to_primitive(), 4);
@@ -114,7 +120,7 @@ inline auto encode_frame_graph(const FrameGraph& graph, Limits limits = {})
         out.version(version.previous ? *version.previous : ResourceVersion {});
         out.integer(version.inherits, 4);
         out.integer(version.same_storage, 4);
-        out.integer(version.available, 4);
+        out.integer((version.discarded_aspects << 1) | Index(version.available), 4);
     }
     for (const auto& pass : graph.passes()) {
         out.integer(pass.id.value, 8);
@@ -146,7 +152,9 @@ inline auto decode_frame_graph(slice<rstd::uint8_t> bytes, Limits limits = {})
     -> Result<FrameGraph, Error> {
     if (bytes.len().to_primitive() > limits.encoded_bytes) return Err(Error { ErrorKind::Limit });
     FrameGraphDecoder in(bytes);
-    if (in.integer(4) != 0x47465256 || in.integer(4) != 1) return Err(Error { ErrorKind::Schema });
+    if (in.integer(4) != 0x47465256) return Err(Error { ErrorKind::Schema });
+    const auto schema = in.integer(4);
+    if (schema != 1 && schema != 2) return Err(Error { ErrorKind::Schema });
     FrameGraphData data { .scope = in.integer(8) };
     auto           resources = in.integer(4), versions = in.integer(4), passes = in.integer(4),
                    dependencies = in.integer(4), exports = in.integer(4);
@@ -189,7 +197,13 @@ inline auto decode_frame_graph(slice<rstd::uint8_t> bytes, Limits limits = {})
             return Err(Error { ErrorKind::Encoding });
         node.inherits     = in.flag();
         node.same_storage = in.flag();
-        node.available    = in.flag();
+        if (schema == 1) {
+            node.available = in.flag();
+        } else {
+            const auto availability = in.integer(4);
+            node.available          = (availability & 1) != 0;
+            node.discarded_aspects  = Index(availability >> 1);
+        }
         data.versions.push(rstd::move(node));
     }
     for (Serial i {}; i < passes; ++i) {

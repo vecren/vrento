@@ -1,5 +1,6 @@
 export module vrento:vulkan.pass.execution;
 export import :frame_graph;
+import :texture.core;
 import rstd;
 
 using namespace rstd::prelude;
@@ -98,6 +99,32 @@ struct GraphAttachment {
     rstd::array<float, 4> clear {};
     GraphIndex            stencil {};
     GraphBindingSlot      binding;
+    // An omitted stencil operation inherits the corresponding depth operation.
+    Option<AttachmentLoad>  stencil_load;
+    Option<AttachmentStore> stencil_store;
+    auto effective_stencil_load() const -> AttachmentLoad {
+        return stencil_load ? *stencil_load : load;
+    }
+    auto effective_stencil_store() const -> AttachmentStore {
+        return stencil_store ? *stencil_store : store;
+    }
+    auto load_aspects(GraphIndex aspects) const -> GraphIndex {
+        const auto mask = texture::aspect_mask(texture::Aspect::Stencil);
+        return (load == AttachmentLoad::Load ? aspects & ~mask : 0) |
+               (effective_stencil_load() == AttachmentLoad::Load ? aspects & mask : 0);
+    }
+    struct OutputContents {
+        bool       available;
+        GraphIndex discarded_aspects;
+    };
+    auto output_contents(GraphIndex aspects) const -> OutputContents {
+        const auto mask = texture::aspect_mask(texture::Aspect::Stencil);
+        const auto discarded = (store == AttachmentStore::Discard ? aspects & ~mask : 0) |
+                               (effective_stencil_store() == AttachmentStore::Discard
+                                    ? aspects & mask : 0);
+        return discarded == aspects ? OutputContents { false, 0 }
+                                    : OutputContents { true, discarded };
+    }
     friend bool           operator==(const GraphAttachment&, const GraphAttachment&) = default;
 };
 struct GraphicsDescription {
@@ -258,22 +285,29 @@ inline auto check_pass_execution(const PassExecutionInfo& pass, GraphLimits limi
             if (value.is_none()) return Ok(empty {});
             const auto& target = *value;
             if (GraphIndex(target.load) > GraphIndex(AttachmentLoad::Discard) ||
-                GraphIndex(target.store) > GraphIndex(AttachmentStore::Discard))
+                GraphIndex(target.store) > GraphIndex(AttachmentStore::Discard) ||
+                GraphIndex(target.effective_stencil_load()) > GraphIndex(AttachmentLoad::Discard) ||
+                GraphIndex(target.effective_stencil_store()) > GraphIndex(AttachmentStore::Discard) ||
+                (usage != PassUsage::DepthAttachment && (target.stencil_load || target.stencil_store)))
                 return Err(GraphError { GraphErrorKind::Invalid, pass.id, target.resource });
             for (auto channel : target.clear)
                 if ((__builtin_bit_cast(GraphIndex, channel) & 0x7f800000u) == 0x7f800000u)
                     return Err(GraphError { GraphErrorKind::Invalid, pass.id, target.resource });
-            if (usage == PassUsage::DepthAttachment && target.load == AttachmentLoad::Clear &&
-                (target.clear[usize()] < 0 || target.clear[usize()] > 1))
-                return Err(GraphError { GraphErrorKind::Invalid, pass.id, target.resource });
-            bool write {}, load = target.load != AttachmentLoad::Load;
+            GraphIndex written {}, read {};
             for (const auto& use : pass.uses) {
                 if (use.resource != target.resource || use.usage != usage) continue;
-                write |= use.access == GraphAccess::Write && use.version == target.version;
-                load |= use.access == GraphAccess::Read && target.version &&
-                        use.version == target.version - 1;
+                if (use.access == GraphAccess::Write && use.version == target.version)
+                    written |= use.range.aspect;
+                if (use.access == GraphAccess::Read && target.version &&
+                    use.version == target.version - 1)
+                    read |= use.range.aspect;
             }
-            if (! write || ! load)
+            if (usage == PassUsage::DepthAttachment &&
+                (written & texture::aspect_mask(texture::Aspect::Depth)) &&
+                target.load == AttachmentLoad::Clear &&
+                (target.clear[usize()] < 0 || target.clear[usize()] > 1))
+                return Err(GraphError { GraphErrorKind::Invalid, pass.id, target.resource });
+            if (! written || (target.load_aspects(written) & ~read))
                 return Err(GraphError { GraphErrorKind::Conflict, pass.id, target.resource });
             return Ok(empty {});
         };
@@ -480,8 +514,9 @@ public:
                         if (*value && (**value).resource == use.resource &&
                             (**value).version == use.version) {
                             auto version = graph.find_version({ use.resource, use.version });
-                            if (! version ||
-                                version->available != ((**value).store == AttachmentStore::Store))
+                            const auto contents = (**value).output_contents(use.range.aspect);
+                            if (! version || version->available != contents.available ||
+                                version->discarded_aspects != contents.discarded_aspects)
                                 return Err(
                                     GraphError { GraphErrorKind::Conflict, node.id, use.resource });
                             (**value).binding = use.binding;

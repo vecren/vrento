@@ -26,8 +26,9 @@ struct VulkanPassIO {
     struct OutputRules {
         const pass::ContentRef* reuse {};
         bool                    available { true };
+        GraphIndex              discarded_aspects {};
     };
-    auto output_rules(fg::ResourceVersion version) const -> OutputRules {
+    auto output_rules(fg::ResourceVersion version, GraphIndex aspects) const -> OutputRules {
         OutputRules result;
         for (const auto& link : storage)
             if (link.output.version() == version) result.reuse = rstd::addressof(link.input);
@@ -37,8 +38,11 @@ struct VulkanPassIO {
                                                            &graphics->resolve };
             for (auto attachment : attachments)
                 if (*attachment && (**attachment).resource == version.resource &&
-                    (**attachment).version == version.version)
-                    result.available = (**attachment).store == AttachmentStore::Store;
+                    (**attachment).version == version.version) {
+                    const auto contents = (**attachment).output_contents(aspects);
+                    result.available = contents.available;
+                    result.discarded_aspects = contents.discarded_aspects;
+                }
         }
         return result;
     }
@@ -49,11 +53,12 @@ struct VulkanPassIO {
         for (const auto& use : inputs)
             result.inputs.push({ use.content.clone(), use.range, use.usage != PassUsage::Release });
         for (const auto& use : outputs) {
-            auto rules = output_rules(use.content.version());
+            auto rules = output_rules(use.content.version(), use.range.aspect);
             result.outputs.push({ use.content.clone(),
                                   use.range,
                                   rules.reuse ? Some(rules.reuse->clone()) : None(),
-                                  rules.available });
+                                  rules.available,
+                                  rules.discarded_aspects });
         }
         return result;
     }

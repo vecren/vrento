@@ -23,7 +23,9 @@ enum class TextureFormat
     R16F,
     R32F,
     D32FS8,
-    BC3_SRGB
+    BC3_SRGB,
+    S8_UINT,
+    D24S8
 };
 enum class TextureWrap
 {

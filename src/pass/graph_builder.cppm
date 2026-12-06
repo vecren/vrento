@@ -31,7 +31,8 @@ public:
     }
 
     auto write(const ContentRef& content, fg::ResourceRange range, const ContentRef* reuse,
-               bool contents_available) -> Result<fg::Serial, fg::Error> {
+               bool contents_available, fg::Index discarded_aspects = 0)
+        -> Result<fg::Serial, fg::Error> {
         auto target = content.resolve(graph_->data().scope);
         if (target.is_err()) return Err(target.unwrap_err());
         if (auto reference = content.output(); reference && reference->producer != id_)
@@ -43,7 +44,8 @@ public:
             auto reused = graph_->reuse_storage(*target);
             if (reused.is_err()) return Err(reused.unwrap_err());
         }
-        auto available = graph_->set_contents_available(*target, contents_available);
+        auto available = graph_->set_contents_available(*target, contents_available,
+                                                        discarded_aspects);
         if (available.is_err()) return Err(available.unwrap_err());
         return graph_->write_range(id_, *target, Some(range));
     }
@@ -63,7 +65,8 @@ inline auto declare_io(fg::FrameGraphBuilder& graph, fg::PassId id, fg::LogicalQ
         auto result = writer->write(output.target,
                                     output.range,
                                     output.reuse ? rstd::addressof(*output.reuse) : nullptr,
-                                    output.available);
+                                    output.available,
+                                    output.discarded_aspects);
         if (result.is_err()) return Err(result.unwrap_err());
         uses.push(result.unwrap());
     }

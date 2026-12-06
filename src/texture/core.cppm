@@ -51,11 +51,17 @@ enum class Dimension
     Array2D,
     Cube
 };
-enum class Aspect
+enum class Aspect : Count
 {
-    Color,
-    Depth
+    Color        = 1,
+    Depth        = 2,
+    Stencil      = 4,
+    DepthStencil = 6
 };
+constexpr auto aspect_mask(Aspect aspect) -> Count { return Count(aspect); }
+constexpr bool is_depth_stencil(Aspect aspect) {
+    return aspect == Aspect::Depth || aspect == Aspect::Stencil || aspect == Aspect::DepthStencil;
+}
 enum class Usage : Count
 {
     None                = 0,
@@ -159,12 +165,30 @@ inline auto format_layout(TextureFormat format) -> FormatLayout {
     case TextureFormat::R32F: return { 1, 1, 4 };
     case TextureFormat::R8: return { 1, 1, 1 };
     case TextureFormat::D32F: return { 1, 1, 4, Aspect::Depth };
-    // Depth payloads contain only the depth aspect, even when the image also has stencil.
+    case TextureFormat::S8_UINT: return { 1, 1, 1, Aspect::Stencil, true };
+    // The default view and payload select depth on combined formats.
+    case TextureFormat::D24S8:
     case TextureFormat::D32FS8: return { 1, 1, 4, Aspect::Depth, true };
     case TextureFormat::RGBA16F: return { 1, 1, 8 };
     case TextureFormat::RGBA32F: return { 1, 1, 16 };
     }
     return {};
+}
+inline auto format_aspect(TextureFormat format) -> Aspect {
+    const auto layout = format_layout(format);
+    return layout.aspect == Aspect::Depth && layout.stencil ? Aspect::DepthStencil : layout.aspect;
+}
+inline auto format_layout(TextureFormat format, Aspect aspect) -> FormatLayout {
+    if (aspect == Aspect::Stencil)
+        return format_layout(format).stencil ? FormatLayout { 1, 1, 1, Aspect::Stencil, true }
+                                              : FormatLayout {};
+    const auto layout = format_layout(format);
+    return aspect == layout.aspect ? layout : FormatLayout {};
+}
+inline auto attachment_aspect(const TextureDesc& desc, Aspect aspect) -> Aspect {
+    return is_depth_stencil(aspect) && has(desc.usage, Usage::DepthAttachment)
+               ? format_aspect(desc.format)
+               : aspect;
 }
 inline auto validate(const TextureDesc& desc) -> Result<empty, Error> {
     if ((desc.dimension != Dimension::D2 && desc.dimension != Dimension::Array2D &&
@@ -190,7 +214,7 @@ inline auto validate(const TextureDesc& desc) -> Result<empty, Error> {
         ++levels;
     }
     if (desc.mip_levels > levels) return Err(Error { ErrorKind::Invalid });
-    bool depth = format_layout(desc.format).aspect == Aspect::Depth;
+    bool depth = is_depth_stencil(format_aspect(desc.format));
     if ((depth && (has(desc.usage, Usage::ColorAttachment) || has(desc.usage, Usage::Storage))) ||
         (! depth && has(desc.usage, Usage::DepthAttachment)))
         return Err(Error { ErrorKind::Invalid });
@@ -202,7 +226,9 @@ inline auto normalize(const TextureDesc& texture, ViewDesc view) -> Result<ViewD
          view.dimension != Dimension::Cube))
         return Err(Error { ErrorKind::Invalid });
     auto& r = view.range;
-    if (r.aspect != format_layout(texture.format).aspect || r.first_mip >= texture.mip_levels ||
+    const auto aspect = aspect_mask(r.aspect);
+    if (! aspect || (aspect & ~aspect_mask(format_aspect(texture.format))) ||
+        r.first_mip >= texture.mip_levels ||
         r.first_layer >= texture.layers)
         return Err(Error { ErrorKind::Invalid });
     if (! r.mip_count) r.mip_count = texture.mip_levels - r.first_mip;
@@ -591,7 +617,8 @@ inline auto validate_upload(const TextureUpload& upload) -> Result<UploadLayout,
     if (access.is_err()) return Err(access.unwrap_err());
     auto& desc  = upload.target.texture().description();
     auto  range = upload.target.description().range;
-    if (desc.samples != 1 || ! has(desc.usage, Usage::TransferDestination) ||
+    if (range.aspect == Aspect::DepthStencil || desc.samples != 1 ||
+        ! has(desc.usage, Usage::TransferDestination) ||
         upload.mip >= desc.mip_levels || upload.layer >= desc.layers ||
         upload.mip < range.first_mip || upload.mip - range.first_mip >= range.mip_count ||
         upload.layer < range.first_layer || upload.layer - range.first_layer >= range.layer_count)
@@ -600,7 +627,7 @@ inline auto validate_upload(const TextureUpload& upload) -> Result<UploadLayout,
     if (! upload.width || ! upload.height || upload.x >= size.width || upload.y >= size.height ||
         upload.width > size.width - upload.x || upload.height > size.height - upload.y)
         return Err(Error { ErrorKind::Invalid });
-    auto f = format_layout(desc.format);
+    auto f = format_layout(desc.format, range.aspect);
     if (upload.x % f.block_width || upload.y % f.block_height ||
         (upload.width % f.block_width && upload.x + upload.width != size.width) ||
         (upload.height % f.block_height && upload.y + upload.height != size.height))
@@ -656,7 +683,12 @@ inline auto normalize_access(const TextureViewRef& view, Access access, Stages s
     if (normalized.is_err()) return Err(normalized.unwrap_err());
     range        = normalized.unwrap().range;
     auto visible = view.description().range;
-    if (range.aspect != visible.aspect || range.first_mip < visible.first_mip ||
+    const auto supported = access == Access::DepthAttachment
+                               ? attachment_aspect(view.texture().description(), visible.aspect)
+                               : visible.aspect;
+    if ((aspect_mask(range.aspect) & ~aspect_mask(supported)) ||
+        (access == Access::Sampled && visible.aspect == Aspect::DepthStencil) ||
+        range.first_mip < visible.first_mip ||
         range.first_layer < visible.first_layer ||
         range.first_mip + range.mip_count > visible.first_mip + visible.mip_count ||
         range.first_layer + range.layer_count > visible.first_layer + visible.layer_count)

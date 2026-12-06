@@ -21,6 +21,8 @@ VkFormat ToVkType(TextureFormat format) {
     case TextureFormat::RGBA8: return VK_FORMAT_R8G8B8A8_UNORM;
     case TextureFormat::D32F: return VK_FORMAT_D32_SFLOAT;
     case TextureFormat::D32FS8: return VK_FORMAT_D32_SFLOAT_S8_UINT;
+    case TextureFormat::D24S8: return VK_FORMAT_D24_UNORM_S8_UINT;
+    case TextureFormat::S8_UINT: return VK_FORMAT_S8_UINT;
     case TextureFormat::RGBA8_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
     case TextureFormat::RGBA32F: return VK_FORMAT_R32G32B32A32_SFLOAT;
     case TextureFormat::BGRA8: return VK_FORMAT_B8G8R8A8_UNORM;

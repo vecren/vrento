@@ -58,7 +58,9 @@ inline auto capture_resources(const pass::GraphResourceMap&                   ma
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, version.resource });
         const auto& range    = view.description().range;
         const auto& required = binding.range;
-        if (required.aspect != (range.aspect == texture::Aspect::Depth ? 2u : 1u) ||
+        const auto aspects = texture::aspect_mask(texture::attachment_aspect(
+            view.texture().description(), range.aspect));
+        if ((required.aspect & ~aspects) ||
             required.first_mip > range.mip_count ||
             required.mip_count > range.mip_count - required.first_mip ||
             required.first_layer > range.layer_count ||

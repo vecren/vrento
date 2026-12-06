@@ -16,6 +16,7 @@ struct Output {
     fg::ResourceRange  range;
     Option<ContentRef> reuse;
     bool               available { true };
+    fg::Index          discarded_aspects {};
 };
 struct PassIO {
     Vec<Input>  inputs;

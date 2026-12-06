@@ -71,6 +71,7 @@ struct VersionNode {
     Option<PassId>          writer;
     Option<ResourceVersion> previous;
     bool                    inherits {}, same_storage {}, available { true };
+    Index                   discarded_aspects {};
     friend bool operator==(const VersionNode&, const VersionNode&) = default;
 };
 struct PassNode {

@@ -331,19 +331,22 @@ private:
             .name     = spec.key.clone()
         };
         if (spec.request().definition) {
-            auto mips              = spec.request().definition->mip_levels.to_primitive();
+            const auto& definition = *spec.request().definition;
+            auto mips              = definition.mip_levels.to_primitive();
             description.mip_levels = mips ? mips : 1;
-            if (resource::HasTextureUsage(spec.request().definition->usage,
-                                          resource::TextureUsage::DepthAttachment))
-                description.aspects = 2;
+            auto aspect = vrento::texture::format_layout(definition.format).aspect;
+            if (resource::HasTextureUsage(definition.usage, resource::TextureUsage::DepthAttachment))
+                aspect = aspect == vrento::texture::Aspect::Color
+                             ? vrento::texture::Aspect::Depth
+                             : vrento::texture::format_aspect(definition.format);
+            description.aspects = vrento::texture::aspect_mask(aspect);
         }
         if (spec.metadata) {
             description.mip_levels = spec.metadata->mip_levels;
             description.layers     = spec.metadata->layers;
-            description.aspects    = vrento::texture::format_layout(spec.metadata->format).aspect ==
-                                             vrento::texture::Aspect::Depth
-                                         ? 2
-                                         : 1;
+            description.aspects    = vrento::texture::aspect_mask(
+                vrento::texture::attachment_aspect(
+                    *spec.metadata, vrento::texture::format_layout(spec.metadata->format).aspect));
         }
         auto declared = spec.imported ? graph.import_resource(rstd::move(description))
                                       : graph.create_resource(rstd::move(description));

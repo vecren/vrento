@@ -368,8 +368,7 @@ class GraphTextureBinding {
 
     auto range(const PassResourceUse& use) const -> graph_texture::Range {
         const auto& base = view_.description().range;
-        return { use.range.aspect == 1 ? graph_texture::Aspect::Color
-                                       : graph_texture::Aspect::Depth,
+        return { graph_texture::Aspect(use.range.aspect),
                  base.first_mip + use.range.first_mip,
                  use.range.mip_count,
                  base.first_layer + use.range.first_layer,
@@ -420,7 +419,8 @@ public:
                  0,
                  range.mip_count,
                  range.layer_count,
-                 range.aspect == graph_texture::Aspect::Color ? 1u : 2u,
+                 graph_texture::aspect_mask(
+                     graph_texture::attachment_aspect(view_.texture().description(), range.aspect)),
                  view_.texture().content_revision() };
     }
     auto Texture() const -> Option<graph_texture::TextureViewRef> {
@@ -606,6 +606,10 @@ struct GraphicsScopePlan {
                 signature.has_depth_attachment = true;
                 signature.depth_load_op        = load;
                 signature.depth_store_op       = store;
+                signature.depth_stencil_load_op =
+                    attachment_load(attachment.effective_stencil_load());
+                signature.depth_stencil_store_op =
+                    attachment_store(attachment.effective_stencil_store());
                 signature.depth_initial_layout = signature.depth_final_layout =
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                 plan.clear[index].depthStencil = { attachment.clear[usize()], attachment.stencil };
@@ -888,17 +892,27 @@ inline auto record_prepared_pass(const DeviceSession& session, const PassExecuti
                                                        &pass.graphics->depth,
                                                        &pass.graphics->resolve };
         for (const auto* attachment : attachments) {
-            if (attachment->is_none() || (**attachment).store != AttachmentStore::Discard) continue;
-            auto binding = bindings.resolve((**attachment).binding);
+            if (! *attachment) continue;
+            const auto& declared = **attachment;
+            const bool  depth = attachment == &pass.graphics->depth;
+            if (declared.store != AttachmentStore::Discard &&
+                (! depth || declared.effective_stencil_store() != AttachmentStore::Discard))
+                continue;
+            auto binding = bindings.resolve(declared.binding);
             if (! binding) return fail(GraphExecutionError { GraphExecutionStage::Binding });
             auto view    = (*binding)->Texture();
             if (view.is_none()) return fail(GraphExecutionError { GraphExecutionStage::Binding });
+            if (depth) {
+                const auto aspects = graph_texture::aspect_mask(graph_texture::attachment_aspect(
+                    view->texture().description(), view->description().range.aspect));
+                if (declared.output_contents(aspects).available) continue;
+            }
             auto discarded = discard_texture_contents(work, session, *view);
             if (discarded.is_err())
                 return fail(GraphExecutionError {
                     GraphExecutionStage::Access,
                     {},
-                    (**attachment).resource,
+                    declared.resource,
                     vrento::vulkan::GraphExecutionCause::Texture(discarded.unwrap_err()) });
         }
     }
@@ -980,6 +994,9 @@ inline auto merge_graphics(const PassExecutionInfo& previous, const PassExecutio
         if (before.resource != after.resource ||
             (role != 2 &&
              (before.store != AttachmentStore::Store || after.load != AttachmentLoad::Load)) ||
+            (role == 1 &&
+             (before.effective_stencil_store() != AttachmentStore::Store ||
+              after.effective_stencil_load() != AttachmentLoad::Load)) ||
             (role == 2 && after.load != AttachmentLoad::Discard))
             return false;
     }
@@ -1032,7 +1049,10 @@ class PreparedGraphProgram {
         -> GraphicsDescription {
         auto description = GraphicsDescription(first);
         if (description.color) description.color->store = last.color->store;
-        if (description.depth) description.depth->store = last.depth->store;
+        if (description.depth) {
+            description.depth->store = last.depth->store;
+            description.depth->stencil_store = last.depth->stencil_store;
+        }
         if (description.resolve) description.resolve->store = last.resolve->store;
         return description;
     }

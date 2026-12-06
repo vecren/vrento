@@ -112,7 +112,7 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
     };
     rstd::array<texture::TextureViewRef, 3> views;
     rstd::array<VkImageView, 3>             native_views {};
-    Option<texture::Count>                samples;
+    Option<VkSampleCountFlagBits>         samples;
     for (usize index {}; index < usize(plan.count); ++index) {
         const auto& declared = plan.attachments[index];
         const bool  depth    = declared.role == detail::ScopeAttachmentRole::Depth;
@@ -124,7 +124,9 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
         if (view.is_none() || !view->valid() ||
             view->texture().identity().device != context.session.epoch())
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
-        if (depth != (view->description().range.aspect == texture::Aspect::Depth))
+        const auto usage = depth ? texture::Usage::DepthAttachment : texture::Usage::ColorAttachment;
+        if (depth != texture::is_depth_stencil(view->description().range.aspect) ||
+            ! texture::has(view->texture().description().usage, usage))
             return Err(
                 GraphExecutionError { GraphExecutionStage::Unsupported, {}, declared.resource });
         const bool slice_view =
@@ -159,24 +161,30 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
         if (! info.extent.width) info.extent = extent;
         if (info.extent.width != extent.width || info.extent.height != extent.height ||
             (! resolve && samples.is_some() && *samples != material.samples) ||
-            (resolve && (material.samples != 1 || samples.is_none() || *samples == 1 ||
+            (resolve && (material.samples != VK_SAMPLE_COUNT_1_BIT || samples.is_none() ||
+                         *samples == VK_SAMPLE_COUNT_1_BIT ||
                          material.format != info.signature.color_format)))
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
-        if (! resolve) samples = Some(texture::Count(material.samples));
+        if (! resolve) samples = Some(VkSampleCountFlagBits(material.samples));
         if (depth) {
             info.signature.depth_format = material.format;
-            if (material.stencil) {
-                info.signature.depth_stencil_load_op  = info.signature.depth_load_op;
-                info.signature.depth_stencil_store_op = info.signature.depth_store_op;
+            const auto aspects = texture_aspects(material.attachment_aspect);
+            if (! (aspects & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+                info.signature.depth_load_op  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                info.signature.depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            }
+            if (! (aspects & VK_IMAGE_ASPECT_STENCIL_BIT)) {
+                info.signature.depth_stencil_load_op  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                info.signature.depth_stencil_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             }
         } else if (! resolve) {
             info.signature.color_format = material.format;
         }
-        native_views[index] = *material.view;
+        native_views[index] = material.attachment_handle();
         views[index]        = rstd::move(view).unwrap();
     }
     if (! samples) return Err(GraphExecutionError { GraphExecutionStage::Binding });
-    info.signature.samples = VkSampleCountFlagBits(samples.unwrap());
+    info.signature.samples = samples.unwrap();
     info.area              = plan.full_target ? VkRect2D { { 0, 0 }, info.extent } : plan.area;
     const auto x = GraphIndex(plan.area.offset.x), y = GraphIndex(plan.area.offset.y);
     if (x > info.extent.width || y > info.extent.height ||

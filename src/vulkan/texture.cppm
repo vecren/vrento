@@ -21,11 +21,12 @@ inline auto texture_error(VkResult result) -> tex::Error {
                                             : tex::ErrorKind::Backend,
              rstd::int32_t(result) };
 }
+inline auto texture_aspects(tex::Aspect aspect) -> VkImageAspectFlags {
+    return VkImageAspectFlags(tex::aspect_mask(aspect));
+}
 inline auto texture_aspects(TextureFormat format) -> VkImageAspectFlags {
-    const auto layout = tex::format_layout(format);
-    if (! layout.block_bytes) return 0;
-    if (layout.aspect == tex::Aspect::Color) return VK_IMAGE_ASPECT_COLOR_BIT;
-    return VK_IMAGE_ASPECT_DEPTH_BIT | (layout.stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+    return tex::format_layout(format).block_bytes ? texture_aspects(tex::format_aspect(format))
+                                                  : 0;
 }
 inline auto texture_stages(tex::Stages stages) -> VkPipelineStageFlags {
     if (stages == tex::Stages::All) return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -57,8 +58,8 @@ inline auto native_access(tex::AccessState state, tex::Aspect aspect = tex::Aspe
     auto shader = texture_stages(state.stages);
     switch (state.access) {
     case tex::Access::Sampled:
-        return { aspect == tex::Aspect::Depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        return { tex::is_depth_stencil(aspect) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                               : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                  VK_ACCESS_SHADER_READ_BIT,
                  shader };
     case tex::Access::ColorAttachment:
@@ -108,7 +109,8 @@ inline auto texture_format(VkFormat format) -> Result<TextureFormat, tex::Error>
         TextureFormat::R8,      TextureFormat::D32F,       TextureFormat::RGBA8_SRGB,
         TextureFormat::RGBA32F, TextureFormat::BGRA8,      TextureFormat::BGRA8_SRGB,
         TextureFormat::RGBA16F, TextureFormat::R11G11B10F, TextureFormat::R16F,
-        TextureFormat::R32F,    TextureFormat::D32FS8, TextureFormat::BC3_SRGB
+        TextureFormat::R32F,    TextureFormat::D32FS8, TextureFormat::BC3_SRGB,
+        TextureFormat::S8_UINT, TextureFormat::D24S8
     };
     for (auto value : values)
         if (ToVkType(value) == format) return Ok(TextureFormat(value));
@@ -148,8 +150,11 @@ struct NativeView {
     vvk::ImageView view, attachment;
     VkExtent2D     extent;
     VkFormat       format;
-    tex::Count     samples;
-    bool           stencil, combined;
+    VkSampleCountFlagBits samples;
+    tex::Aspect    attachment_aspect;
+    auto attachment_handle() const -> VkImageView {
+        return attachment ? *attachment : *view;
+    }
 };
 struct NativeSampler {
     DeviceSession session;
@@ -194,15 +199,14 @@ inline auto native_view(const tex::TextureViewRef& view) -> Result<VkImageView, 
     if (native.is_err()) return Err(native.unwrap_err());
     return Ok(*(**native).view);
 }
-inline auto native_attachment_view(const tex::TextureViewRef& view) -> Result<VkImageView,tex::Error> {
-    if(!view.valid())return Err(tex::Error{tex::ErrorKind::Invalid});
-    auto checked=native_texture(view.texture());if(checked.is_err())return Err(checked.unwrap_err());
-    auto value=rstd::any::downcast_ref<NativeView>(tex::BackendAccess::View(view));
-    if(value.is_none())return Err(tex::Error{tex::ErrorKind::DeviceMismatch});
-    const auto layout=tex::format_layout(view.texture().description().format);
-    if(layout.stencil&&view.description().range.aspect==tex::Aspect::Depth&&!(**value).combined)
-        return Err(tex::Error{tex::ErrorKind::Invalid});
-    return Ok((**value).combined?*(**value).attachment:*(**value).view);
+inline auto native_attachment_view(const tex::TextureViewRef& view) -> Result<VkImageView, tex::Error> {
+    auto native = checked_native_view(view);
+    if (native.is_err()) return Err(native.unwrap_err());
+    const auto& desc = view.texture().description();
+    if (tex::format_aspect(desc.format) == tex::Aspect::DepthStencil &&
+        ! tex::has(desc.usage, tex::Usage::DepthAttachment))
+        return Err(tex::Error { tex::ErrorKind::Invalid });
+    return Ok((**native).attachment_handle());
 }
 inline auto native_sampler(const tex::SamplerRef& sampler) -> Result<VkSampler, tex::Error> {
     if (! sampler.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
@@ -225,7 +229,8 @@ inline auto sampled_image(const tex::TextureViewRef& view, const tex::SamplerRef
         view.texture().identity().epoch != sampler.identity().epoch)
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
     auto& desc = view.texture().description();
-    if (! tex::has(desc.usage, tex::Usage::Sampled) || desc.samples != 1)
+    if (! tex::has(desc.usage, tex::Usage::Sampled) || desc.samples != 1 ||
+        view.description().range.aspect == tex::Aspect::DepthStencil)
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto image  = native_texture(view.texture());
     auto native = native_view(view);
@@ -255,7 +260,7 @@ inline auto attachment_image(const tex::TextureViewRef& view)
     if (! view.valid() || view.description().range.mip_count != 1)
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto& desc  = view.texture().description();
-    bool  depth = view.description().range.aspect == tex::Aspect::Depth;
+    bool  depth = tex::is_depth_stencil(view.description().range.aspect);
     if (! tex::has(desc.usage, depth ? tex::Usage::DepthAttachment : tex::Usage::ColorAttachment))
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto image  = native_texture(view.texture());
@@ -907,6 +912,8 @@ private:
         auto& device = session.device().handle();
         const auto image   = native_image(native);
         const auto aspects = texture_aspects(texture.description().format);
+        // A shared layout cannot discard just one aspect.
+        const bool discard = use.discard && texture_aspects(range.aspect) == aspects;
         auto       barriers = detail::GraphProbe::span(probe, detail::GraphWork::AccessBarriers);
         for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
              ++layer) {
@@ -916,10 +923,7 @@ private:
                 auto& native_previous = entry.native_states[subresource];
                 auto source  = native_previous;
                 bool acquire = source.released_from != VK_QUEUE_FAMILY_IGNORED;
-                if (use.discard) {
-                    // Discarding contents does not remove prior GPU access dependencies.
-                    source.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-                }
+                if (discard) source.layout = VK_IMAGE_LAYOUT_UNDEFINED;
                 VkImageMemoryBarrier barrier { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
                 barrier.srcAccessMask = source.access;
                 barrier.dstAccessMask = destination.access;
@@ -1053,9 +1057,7 @@ public:
         auto              data  = layout.unwrap();
         auto              bytes = upload.bytes.as_slice();
         VkBufferImageCopy region {};
-        region.imageSubresource = { VkImageAspectFlags(desc.range.aspect == tex::Aspect::Depth
-                                                           ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                           : VK_IMAGE_ASPECT_COLOR_BIT),
+        region.imageSubresource = { texture_aspects(desc.range.aspect),
                                     upload.mip,
                                     upload.layer,
                                     1 };
@@ -1068,7 +1070,8 @@ public:
             image,
             region,
             content,
-            tex::format_layout(upload.target.texture().description().format).block_bytes,
+            tex::format_layout(upload.target.texture().description().format, desc.range.aspect)
+                .block_bytes,
             Some(ImageUploadRows { data.row_bytes, data.rows, data.source_pitch }));
         if (queued.is_err()) return Err(tex::Error::from_backend(queued.unwrap_err()));
         return Ok(empty {});
@@ -1831,9 +1834,7 @@ auto TextureContext::CreateView(const tex::TextureRef& texture, tex::ViewDesc de
                     : desc.dimension == tex::Dimension::Array2D ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                     : desc.range.layer_count == 6               ? VK_IMAGE_VIEW_TYPE_CUBE
                                                                 : VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
-    info.subresourceRange = { VkImageAspectFlags(desc.range.aspect == tex::Aspect::Depth
-                                                     ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                     : VK_IMAGE_ASPECT_COLOR_BIT),
+    info.subresourceRange = { texture_aspects(desc.range.aspect),
                               desc.range.first_mip,
                               desc.range.mip_count,
                               desc.range.first_layer,
@@ -1843,13 +1844,12 @@ auto TextureContext::CreateView(const tex::TextureRef& texture, tex::ViewDesc de
     if (result != VK_SUCCESS) return Err(texture_error(result));
     vvk::ImageView attachment;
     const auto&    texture_desc = texture.description();
-    const bool     stencil =
-        desc.range.aspect == tex::Aspect::Depth && tex::format_layout(texture_desc.format).stencil;
-    const bool combined = stencil && tex::has(texture_desc.usage, tex::Usage::DepthAttachment);
-    if(combined){
-        info.subresourceRange.aspectMask=texture_aspects(texture.description().format);
-        auto attached=session().observe_result(session().device().handle().CreateImageView(info,attachment));
-        if(attached!=VK_SUCCESS)return Err(texture_error(attached));
+    const auto     attachment_aspect = tex::attachment_aspect(texture_desc, desc.range.aspect);
+    if (attachment_aspect != desc.range.aspect) {
+        info.subresourceRange.aspectMask = texture_aspects(attachment_aspect);
+        auto attached =
+            session().observe_result(session().device().handle().CreateImageView(info, attachment));
+        if (attached != VK_SUCCESS) return Err(texture_error(attached));
     }
     const auto mip       = tex::mip_extent(texture_desc, desc.range.first_mip);
     auto       owner     = Arc<dyn<rstd::any::Any>>::make(NativeView { session(),
@@ -1857,9 +1857,8 @@ auto TextureContext::CreateView(const tex::TextureRef& texture, tex::ViewDesc de
                                                                        rstd::move(attachment),
                                                                        { mip.width, mip.height },
                                                                        info.format,
-                                                                       texture_desc.samples,
-                                                                       stencil,
-                                                                       combined });
+                                                                       VkSampleCountFlagBits(texture_desc.samples),
+                                                                       attachment_aspect });
     auto reference = tex::TextureViewRef(texture, desc, rstd::move(owner));
     views_.push(tex::BackendAccess::ViewStorage(reference).downgrade());
     return Ok(rstd::move(reference));

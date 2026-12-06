@@ -352,7 +352,8 @@ TEST(FrameGraph, Serialization) {
     for (usize length {}; length < encoded.len(); ++length)
         rstd_assert(decode_frame_graph(slice<rstd::uint8_t>::from_raw_parts(encoded.data(), length))
                         .is_err());
-    encoded[usize(4)] = 2;
+    rstd_assert(encoded[usize(4)] == 1);
+    encoded[usize(4)] = 3;
     rstd_assert(decode_frame_graph(encoded.as_slice()).unwrap_err().kind == ErrorKind::Schema);
     rstd_assert(encode_frame_graph(original, { .encoded_bytes = 1 }).unwrap_err().kind ==
                 ErrorKind::Limit);
