@@ -175,7 +175,7 @@ auto FakeQueue::Submit(Submission work) -> Result<SubmissionToken, Error> {
 TEST(Texture, UploadPayloadSharesAllocatorOwnedBytes) {
     using rstd::alloc::SharedPoolAllocator;
     using rstd::alloc::VirtualMemoryAllocator;
-    auto allocator = SharedPoolAllocator<VirtualMemoryAllocator>::try_make().unwrap();
+    auto allocator = SharedPoolAllocator::try_make({}, VirtualMemoryAllocator {}).unwrap();
     const auto before = allocator.statistics().live_bytes;
     {
         auto buffer = rstd::bytes::BytesMut::try_with_capacity_in(usize(4), allocator.clone()).unwrap();
