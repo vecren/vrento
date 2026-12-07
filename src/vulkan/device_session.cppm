@@ -94,6 +94,7 @@ class DeviceSession {
         rstd::uint64_t                    epoch {};
         unsigned                          errors {};
         Option<Box<dyn<SurfaceLifetime>>> native_surface;
+        Option<Box<vvk::HostAllocator>>    host_allocator;
         Instance                          instance;
         vvk::DebugUtilsMessenger          debug;
         Device                            device;
@@ -147,7 +148,8 @@ public:
     }
 
     static auto create(DeviceSessionOptions                        options = {},
-                       Option<mut_ref<dyn<SessionSurfaceFactory>>> surface = None())
+                       Option<mut_ref<dyn<SessionSurfaceFactory>>> surface = None(),
+                       Option<rstd::alloc::SharedAllocator> host_allocator = {})
         -> Result<DeviceSession, DeviceSessionError> {
         if (! options.extent.width || ! options.extent.height ||
             (! options.physical_device_uuid.is_empty() &&
@@ -226,11 +228,17 @@ public:
         }
         if (state->instance.gpu().EffectiveApiVersion() >= VK_API_VERSION_1_1)
             extensions.push({ false, "VK_EXT_memory_budget"_str });
+        Option<VkAllocationCallbacks> callbacks;
+        if (host_allocator) {
+            state->host_allocator = Some(Box<vvk::HostAllocator>::make(host_allocator.take().unwrap()));
+            callbacks = Some((*state->host_allocator)->callbacks());
+        }
         auto created = Device::TryCreate(state->instance,
                                          extensions.as_slice(),
                                          options.extent,
                                          state->device,
-                                         options.swapchain);
+                                         options.swapchain,
+                                         callbacks ? &*callbacks : nullptr);
         if (created.is_err())
             return Err(DeviceSessionError::from(DeviceSessionStage::Device, created.unwrap_err()));
         static rstd::uint64_t next_epoch = 1;

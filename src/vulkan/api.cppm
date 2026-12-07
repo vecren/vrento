@@ -821,7 +821,8 @@ public:
     Device();
     ~Device();
 
-    static auto TryCreate(Instance&, slice<Extension>, VkExtent2D, Device&, SwapchainOptions = {})
+    static auto TryCreate(Instance&, slice<Extension>, VkExtent2D, Device&, SwapchainOptions = {},
+                          const VkAllocationCallbacks* host_allocator = nullptr)
         -> Result<empty, BackendError>;
     static auto ValidateGPU(vvk::PhysicalDevice, slice<Extension>, VkSurfaceKHR)
         -> Result<empty, BackendError>;

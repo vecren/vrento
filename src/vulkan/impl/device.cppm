@@ -161,7 +161,8 @@ auto Device::ChooseDeviceQueue(VkSurfaceKHR surface)
 }
 
 auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent, Device& device,
-                       SwapchainOptions swapchain_options) -> Result<empty, BackendError> {
+                       SwapchainOptions swapchain_options, const VkAllocationCallbacks* host_allocator)
+    -> Result<empty, BackendError> {
     auto valid = ValidateGPU(inst.gpu(), exts, *inst.surface());
     if (valid.is_err()) return valid;
     device.m_instance             = *inst.inst();
@@ -415,7 +416,7 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         .pEnabledFeatures        = &enabled,
     };
     auto created = vvk::Device::Create(
-        device.m_device, *device.m_gpu, inst.inst().Dispatch(), device_info, device.dld);
+        device.m_device, *device.m_gpu, inst.inst().Dispatch(), device_info, device.dld, host_allocator);
     if (created.is_err())
         return Err(BackendError {
             "create device"_Str,
