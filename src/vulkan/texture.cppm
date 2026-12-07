@@ -1155,6 +1155,8 @@ public:
     auto queue() const -> const QueueParameters& { return signal_->queue; }
     auto QuerySupport(const tex::TextureDesc& desc) const -> Result<empty, tex::Error>;
     auto CreateTexture(const tex::TextureDesc& desc) -> Result<tex::TextureRef, tex::Error>;
+    auto SetMemoryPurpose(const tex::TextureRef& texture, tex::TextureMemoryPurpose purpose) const
+        -> Result<empty, tex::Error>;
     auto CreateView(const tex::TextureRef& texture, tex::ViewDesc desc)
         -> Result<tex::TextureViewRef, tex::Error>;
     auto CreateSampler(const tex::SamplerDesc& desc) -> Result<tex::SamplerRef, tex::Error>;
@@ -1754,6 +1756,29 @@ auto TextureContext::QuerySupport(const tex::TextureDesc& desc) const -> Result<
         return Err(tex::Error { tex::ErrorKind::Unsupported, rstd::int32_t(result) });
     return Ok(empty {});
 }
+auto texture_memory_tag(tex::TextureMemoryPurpose purpose, tex::Usage usage) -> vvk::MemoryUsageTag {
+    switch (purpose) {
+    case tex::TextureMemoryPurpose::Unspecified:
+        if (tex::has(usage, tex::Usage::ColorAttachment) || tex::has(usage, tex::Usage::DepthAttachment))
+            return render_target_memory_tag;
+        return {};
+    case tex::TextureMemoryPurpose::Image: return image_memory_tag;
+    case tex::TextureMemoryPurpose::GlyphAtlas: return glyph_atlas_memory_tag;
+    case tex::TextureMemoryPurpose::RenderTarget: return render_target_memory_tag;
+    case tex::TextureMemoryPurpose::MainRenderTarget: return main_render_target_memory_tag;
+    }
+    return {};
+}
+auto TextureContext::SetMemoryPurpose(const tex::TextureRef& texture, tex::TextureMemoryPurpose purpose) const
+    -> Result<empty, tex::Error> {
+    auto native = checked_native_texture(texture);
+    if (native.is_err()) return Err(native.unwrap_err());
+    const auto& owned = **native;
+    if (owned.session.epoch() != session().epoch()) return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
+    if (owned.borrowed) return Err(tex::Error { tex::ErrorKind::Unsupported });
+    owned.image.allocation().set_usage_tag(texture_memory_tag(purpose, texture.description().usage));
+    return Ok(empty {});
+}
 auto TextureContext::CreateTexture(const tex::TextureDesc& desc)
     -> Result<tex::TextureRef, tex::Error> {
     auto supported = QuerySupport(desc);
@@ -1769,18 +1794,7 @@ auto TextureContext::CreateTexture(const tex::TextureDesc& desc)
     info.usage       = image_usage(desc.usage);
     if (desc.dimension == tex::Dimension::Cube) info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     vvk::MemoryRequest memory;
-    switch (desc.memory_purpose) {
-    case tex::TextureMemoryPurpose::Unspecified:
-        if (tex::has(desc.usage, tex::Usage::ColorAttachment) ||
-            tex::has(desc.usage, tex::Usage::DepthAttachment))
-            memory.usage_tag = render_target_memory_tag;
-        break;
-    case tex::TextureMemoryPurpose::Image: memory.usage_tag = image_memory_tag; break;
-    case tex::TextureMemoryPurpose::GlyphAtlas: memory.usage_tag = glyph_atlas_memory_tag; break;
-    case tex::TextureMemoryPurpose::RenderTarget:
-        memory.usage_tag = render_target_memory_tag;
-        break;
-    }
+    memory.usage_tag = texture_memory_tag(desc.memory_purpose, desc.usage);
     auto allocation = session().device().memory_allocator().create_image(info, memory);
     if (allocation.is_err()) {
         auto error = allocation.unwrap_err();

@@ -77,6 +77,7 @@ enum class GpuMemorySource
 };
 struct GpuMemoryBreakdown {
     VkDeviceSize block_bytes {}, images_bytes {}, glyph_atlas_bytes {}, render_targets_bytes {};
+    VkDeviceSize main_render_targets_bytes {};
     VkDeviceSize buffers_bytes {}, unclassified_bytes {}, pool_free_bytes {};
 };
 struct GpuMemoryUsage {
@@ -267,16 +268,18 @@ public:
         result.swapchain_pixel_bytes = state_->device.swapchain_image_pixel_bytes();
         if (auto memory = allocator.device_local_memory_breakdown()) {
             const auto&        tags = memory->occupied_bytes_by_tag;
-            GpuMemoryBreakdown breakdown { memory->block_bytes,
-                                           tags[image_memory_tag],
-                                           tags[glyph_atlas_memory_tag],
-                                           tags[render_target_memory_tag],
-                                           tags[buffer_memory_tag] };
+            GpuMemoryBreakdown breakdown { .block_bytes = memory->block_bytes,
+                                           .images_bytes = tags[image_memory_tag],
+                                           .glyph_atlas_bytes = tags[glyph_atlas_memory_tag],
+                                           .render_targets_bytes = tags[render_target_memory_tag],
+                                           .main_render_targets_bytes = tags[main_render_target_memory_tag],
+                                           .buffers_bytes = tags[buffer_memory_tag] };
             VkDeviceSize       occupied {};
             for (auto bytes : tags) occupied += bytes;
             breakdown.unclassified_bytes = occupied - breakdown.images_bytes -
                                            breakdown.glyph_atlas_bytes -
-                                           breakdown.render_targets_bytes - breakdown.buffers_bytes;
+                                           breakdown.render_targets_bytes -
+                                           breakdown.main_render_targets_bytes - breakdown.buffers_bytes;
             breakdown.pool_free_bytes    = breakdown.block_bytes - occupied;
             if (result.source == GpuMemorySource::Allocator)
                 result.usage_bytes = breakdown.block_bytes;

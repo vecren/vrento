@@ -112,7 +112,8 @@ enum class TextureMemoryPurpose
     Unspecified,
     Image,
     GlyphAtlas,
-    RenderTarget
+    RenderTarget,
+    MainRenderTarget
 };
 struct TextureDesc {
     Dimension     dimension { Dimension::D2 };
@@ -120,7 +121,7 @@ struct TextureDesc {
     Count         mip_levels { 1 }, layers { 1 }, samples { 1 };
     TextureFormat format { TextureFormat::RGBA8 };
     Usage         usage { Usage::Sampled | Usage::TransferDestination };
-    // Allocation accounting only. Unspecified uses the Vulkan attachment usage when present.
+    // Initial allocation accounting. Unspecified uses Vulkan attachment usage when present.
     TextureMemoryPurpose memory_purpose { TextureMemoryPurpose::Unspecified };
     friend bool          operator==(const TextureDesc&, const TextureDesc&) = default;
 };

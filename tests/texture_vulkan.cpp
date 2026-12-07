@@ -639,6 +639,8 @@ TEST(TextureVulkan, AccountsDeviceLocalAllocationPurposes) {
         auto generic        = context.CreateTexture(desc).unwrap();
         desc.usage          = tex::Usage::ColorAttachment;
         auto output         = context.CreateTexture(desc).unwrap();
+        desc.memory_purpose = tex::TextureMemoryPurpose::MainRenderTarget;
+        auto main_output    = context.CreateTexture(desc).unwrap();
 
         VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         info.size  = 4096;
@@ -651,19 +653,33 @@ TEST(TextureVulkan, AccountsDeviceLocalAllocationPurposes) {
         EXPECT_GT(memory.images_bytes, baseline.images_bytes);
         EXPECT_GT(memory.glyph_atlas_bytes, baseline.glyph_atlas_bytes);
         EXPECT_GT(memory.render_targets_bytes, baseline.render_targets_bytes);
+        EXPECT_GT(memory.main_render_targets_bytes, baseline.main_render_targets_bytes);
         EXPECT_GT(memory.unclassified_bytes, baseline.unclassified_bytes);
         EXPECT_EQ(memory.buffers_bytes - baseline.buffers_bytes,
                   buffer.allocation().info().occupied_size);
         EXPECT_EQ(memory.block_bytes,
                   memory.images_bytes + memory.glyph_atlas_bytes + memory.render_targets_bytes +
-                      memory.buffers_bytes + memory.unclassified_bytes + memory.pool_free_bytes);
+                      memory.main_render_targets_bytes + memory.buffers_bytes +
+                      memory.unclassified_bytes + memory.pool_free_bytes);
         if (usage.source == vk::GpuMemorySource::Allocator)
             EXPECT_EQ(usage.usage_bytes, memory.block_bytes);
+        context.SetMemoryPurpose(output, tex::TextureMemoryPurpose::MainRenderTarget).unwrap();
+        auto moved = session.gpu_memory_usage().unwrap().breakdown.unwrap();
+        EXPECT_EQ(moved.render_targets_bytes, baseline.render_targets_bytes);
+        EXPECT_EQ(moved.main_render_targets_bytes - memory.main_render_targets_bytes,
+                  memory.render_targets_bytes - baseline.render_targets_bytes);
+        EXPECT_EQ(moved.block_bytes, memory.block_bytes);
+        EXPECT_EQ(moved.pool_free_bytes, memory.pool_free_bytes);
+        context.SetMemoryPurpose(main_output, tex::TextureMemoryPurpose::RenderTarget).unwrap();
+        auto reused = session.gpu_memory_usage().unwrap().breakdown.unwrap();
+        EXPECT_EQ(reused.render_targets_bytes, memory.render_targets_bytes);
+        EXPECT_EQ(reused.main_render_targets_bytes, memory.main_render_targets_bytes);
     }
     auto released = session.gpu_memory_usage().unwrap().breakdown.unwrap();
     EXPECT_EQ(released.images_bytes, baseline.images_bytes);
     EXPECT_EQ(released.glyph_atlas_bytes, baseline.glyph_atlas_bytes);
     EXPECT_EQ(released.render_targets_bytes, baseline.render_targets_bytes);
+    EXPECT_EQ(released.main_render_targets_bytes, baseline.main_render_targets_bytes);
     EXPECT_EQ(released.buffers_bytes, baseline.buffers_bytes);
     EXPECT_EQ(released.unclassified_bytes, baseline.unclassified_bytes);
 }
