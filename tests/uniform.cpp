@@ -26,39 +26,41 @@ struct State {
     u32      leases_destroyed {};
 };
 
+using SharedState = rstd::sync::Arc<rstd::sync::Mutex<State>>;
+
 struct Lease {
-    explicit Lease(rstd::sync::Arc<State> state): state(rstd::move(state)) {
-        ++this->state->leases_created;
+    explicit Lease(SharedState state): state(rstd::move(state)) {
+        ++this->state->lock().unwrap()->leases_created;
     }
     Lease(const Lease&) = delete;
     Lease(Lease&& other): state(rstd::move(other.state)), active(other.active) {
         other.active = false;
     }
     ~Lease() {
-        if (active) ++state->leases_destroyed;
+        if (active) ++state->lock().unwrap()->leases_destroyed;
     }
     void                   KeepAlive() const {}
-    rstd::sync::Arc<State> state;
+    SharedState state;
     bool                   active { true };
 };
 
 struct System {
-    rstd::sync::Arc<State> state;
+    SharedState state;
     u32                    index;
     void                   Update(ref<FrameContext> frame) {
         rstd_assert(frame->index > u64());
-        state->order.push(u32(index));
+        state->lock().unwrap()->order.push(u32(index));
     }
 };
 
 struct Source {
-    explicit Source(rstd::sync::Arc<State> state): state(rstd::move(state)) {}
+    explicit Source(SharedState state): state(rstd::move(state)) {}
     Source(const Source&) = delete;
     Source(Source&& other): state(rstd::move(other.state)), active(other.active) {
         other.active = false;
     }
     ~Source() {
-        if (active) ++state->destroyed;
+        if (active) ++state->lock().unwrap()->destroyed;
     }
     auto Describe(mut_ref<dyn<UniformBindingSink>> sink) const -> Result<empty, UniformError> {
         auto bound =
@@ -71,9 +73,12 @@ struct Source {
     }
     auto Evaluate(ref<dyn<UniformUpdateContext>>, mut_ref<dyn<UniformValueSink>> sink) const
         -> Result<empty, UniformError> {
-        ++state->evaluated;
-        if (state->fail_evaluate)
-            return Err(UniformError { String::make("evaluation failed"_str) });
+        {
+            auto result = state->lock().unwrap();
+            ++result->evaluated;
+            if (result->fail_evaluate)
+                return Err(UniformError { String::make("evaluation failed"_str) });
+        }
         float value = 7.0f;
         return sink->Write(
             UniformOutputId { u32(0) },
@@ -82,7 +87,7 @@ struct Source {
     auto AcquireBindingLease() const -> Option<Box<dyn<UniformBindingLease>>> {
         return Some(Box<dyn<UniformBindingLease>>::make(Lease(state.clone())));
     }
-    rstd::sync::Arc<State> state;
+    SharedState state;
     bool                   active { true };
 };
 
@@ -116,23 +121,23 @@ namespace vrento_test::uniform
 {
 
 static void RuntimeOrder() {
-    auto    state = rstd::sync::Arc<State>::make();
+    auto    state = SharedState::make();
     Runtime runtime;
     runtime.RegisterSystem(System { state.clone(), u32(1) });
     runtime.RegisterSystem(System { state.clone(), u32(2) });
     runtime.RegisterSystem(System { state.clone(), u32(3) }, RuntimeSchedule::BeforeRender);
     runtime.Advance(f64(0.25));
-    rstd_assert(state->order.len() == usize(2));
+    rstd_assert(state->lock().unwrap()->order.len() == usize(2));
     runtime.BeforeRender();
-    rstd_assert(state->order.len() == usize(3));
-    for (usize index {}; index < state->order.len(); ++index)
-        rstd_assert(state->order[index] == rstd::as_cast<u32>(index) + u32(1));
+    rstd_assert(state->lock().unwrap()->order.len() == usize(3));
+    for (usize index {}; index < state->lock().unwrap()->order.len(); ++index)
+        rstd_assert(state->lock().unwrap()->order[index] == rstd::as_cast<u32>(index) + u32(1));
     rstd_assert(runtime.Frame().elapsed == f64(0.25));
     rstd_assert(runtime.Frame().index == u64(1));
 }
 
 static void SourceOwnership() {
-    auto                       state = rstd::sync::Arc<State>::make();
+    auto                       state = SharedState::make();
     Option<UniformSourceOwner> retained;
     {
         UniformRegistry<NodeId> registry;
@@ -152,15 +157,15 @@ static void SourceOwnership() {
         rstd_assert(registry.Retain(source).is_none());
         rstd_assert(registry.GlobalSources().is_empty());
         rstd_assert(registry.NodeSources(NodeId {}).is_empty());
-        rstd_assert(state->destroyed == u32());
+        rstd_assert(state->lock().unwrap()->destroyed == u32());
     }
-    rstd_assert(state->destroyed == u32());
+    rstd_assert(state->lock().unwrap()->destroyed == u32());
     retained = None();
-    rstd_assert(state->destroyed == u32(1));
+    rstd_assert(state->lock().unwrap()->destroyed == u32(1));
 }
 
 TEST(Uniform, DetachesNodesAndReusesSourcesWithoutInvalidatingRetainedOwners) {
-    auto                    state = rstd::sync::Arc<State>::make();
+    auto                    state = SharedState::make();
     UniformRegistry<NodeId> registry;
     const NodeId            first { u32(1), u32(1) };
     const NodeId            second { u32(2), u32(1) };
@@ -179,7 +184,7 @@ TEST(Uniform, DetachesNodesAndReusesSourcesWithoutInvalidatingRetainedOwners) {
     rstd_assert(registry.Unregister(id));
     rstd_assert(registry.Resolve(id).is_none());
     rstd_assert(registry.Size() == usize());
-    rstd_assert(state->destroyed == u32());
+    rstd_assert(state->lock().unwrap()->destroyed == u32());
     auto replacement = registry.RegisterSource(Source(state.clone()));
     rstd_assert(replacement.index == id.index);
     rstd_assert(replacement.generation != id.generation);
@@ -190,11 +195,11 @@ TEST(Uniform, DetachesNodesAndReusesSourcesWithoutInvalidatingRetainedOwners) {
     rstd_assert(registry.Resolve(replacement).is_none());
     rstd_assert(registry.Resolve(after_reset).is_some());
     retained = None();
-    rstd_assert(state->destroyed == u32(2));
+    rstd_assert(state->lock().unwrap()->destroyed == u32(2));
 }
 
 TEST(Uniform, AttachedGlobalAndBlockSourcesCannotBeUnregistered) {
-    auto                    state = rstd::sync::Arc<State>::make();
+    auto                    state = SharedState::make();
     UniformRegistry<NodeId> registry;
     auto                    global = registry.RegisterSource(Source(state.clone()));
     auto                    block  = registry.RegisterSource(Source(state.clone()));
@@ -294,7 +299,7 @@ struct Writer {
 };
 
 static void BindingRetriesAndOwnsSources() {
-    auto                state = rstd::sync::Arc<State>::make();
+    auto                state = SharedState::make();
     UniformBufferLayout layout { .size = usize(4) };
     layout.slots.push(UniformSlot { .name         = String::make("value"_str),
                                     .size         = usize(4),
@@ -315,16 +320,16 @@ static void BindingRetriesAndOwnsSources() {
         rstd_assert(bound.is_some());
         sources.push(rstd::move(bound).unwrap_unchecked());
     }
-    rstd_assert(state->destroyed == u32());
-    rstd_assert(state->leases_created == u32());
-    rstd_assert(state->leases_destroyed == u32());
+    rstd_assert(state->lock().unwrap()->destroyed == u32());
+    rstd_assert(state->lock().unwrap()->leases_created == u32());
+    rstd_assert(state->lock().unwrap()->leases_destroyed == u32());
     {
         UniformBinding binding({},
                                rstd::move(layout),
                                rstd::move(sources),
                                ShaderMatrixConvention::ColumnVector,
                                ShaderMatrixAbi::NativeSpirv);
-        rstd_assert(state->leases_created == u32(1));
+        rstd_assert(state->lock().unwrap()->leases_created == u32(1));
         FrameContext   frame;
         Resources      resources;
         auto           resource_view = dyn<UniformResourceView>::from_ref(resources);
@@ -344,15 +349,15 @@ static void BindingRetriesAndOwnsSources() {
         rstd_assert(binding.Update(view.as_ref(), sink.as_mut_ref()).is_ok());
         rstd_assert(writer.calls == u32(3));
         ++frame.revision;
-        state->fail_evaluate = true;
+        state->lock().unwrap()->fail_evaluate = true;
         rstd_assert(binding.Update(view.as_ref(), sink.as_mut_ref()).is_err());
         rstd_assert(writer.calls == u32(3));
-        state->fail_evaluate = false;
+        state->lock().unwrap()->fail_evaluate = false;
         rstd_assert(binding.Update(view.as_ref(), sink.as_mut_ref()).is_ok());
         rstd_assert(writer.calls == u32(4));
     }
-    rstd_assert(state->destroyed == u32(1));
-    rstd_assert(state->leases_destroyed == u32(1));
+    rstd_assert(state->lock().unwrap()->destroyed == u32(1));
+    rstd_assert(state->lock().unwrap()->leases_destroyed == u32(1));
 }
 
 TEST(Uniform, RuntimeAndBindings) {

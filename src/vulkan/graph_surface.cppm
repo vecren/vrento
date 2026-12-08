@@ -236,7 +236,7 @@ auto SurfaceScopeBackend::Prepare(const GraphicsDescription& description,
     auto pass = context.session.graphics_resources().passes.Ensure(context.session.device(),
                                                                    info.signature);
     if (! pass) return Err(GraphExecutionError { GraphExecutionStage::Prepare });
-    auto                    framebuffer = Arc<vvk::Framebuffer>::make();
+    vvk::Framebuffer framebuffer;
     VkFramebufferCreateInfo create { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     create.renderPass      = **pass->render_pass;
     create.attachmentCount = 1;
@@ -244,19 +244,19 @@ auto SurfaceScopeBackend::Prepare(const GraphicsDescription& description,
     create.width           = info.extent.width;
     create.height          = info.extent.height;
     create.layers          = 1;
-    auto result = context.session.device().handle().CreateFramebuffer(create, *framebuffer);
+    auto result = context.session.device().handle().CreateFramebuffer(create, framebuffer);
     if (result != VK_SUCCESS)
         return Err(GraphExecutionError { GraphExecutionStage::Prepare,
                                          {},
                                          {},
                                          vrento::vulkan::GraphExecutionCause::Native(result) });
     info.render_pass = create.renderPass;
-    info.framebuffer = **framebuffer;
+    info.framebuffer = *framebuffer;
     return Ok(
         Arc<dyn<PreparedGraphicsScope>>::make(SurfaceScopeResources { context.session,
                                                                       info,
                                                                       pass->render_pass.clone(),
-                                                                      rstd::move(framebuffer),
+                                                                      Arc<vvk::Framebuffer>::make(rstd::move(framebuffer)),
                                                                       owner_.clone() }));
 }
 } // namespace vrento::vulkan

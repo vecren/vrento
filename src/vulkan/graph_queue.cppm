@@ -6,7 +6,7 @@ namespace vrento::vulkan
 {
 struct QueueSubmitDelegate {
     rstd::sync::Arc<dyn<NativeQueueSubmit>> owner;
-    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) -> VkResult {
+    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
         return owner->Submit(queue, info, fence);
     }
 };
@@ -16,7 +16,7 @@ namespace rstd
 template<>
 struct Impl<vrento::vulkan::NativeQueueSubmit, vrento::vulkan::QueueSubmitDelegate>
     : ImplBase<vrento::vulkan::QueueSubmitDelegate> {
-    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) -> VkResult {
+    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
         return self().Submit(queue, info, fence);
     }
 };
@@ -44,17 +44,17 @@ struct GraphQueueState {
         GraphBindingSlot    source_binding;
     };
     Vec<Handoff> handoffs;
-    bool         used {};
     explicit GraphQueueState(PreparedGraphProgram value): program(rstd::move(value)) {}
 };
+using SharedGraphQueue = rstd::sync::Arc<rstd::sync::Mutex<GraphQueueState>>;
 class GraphSubmission {
-    rstd::sync::Arc<GraphQueueState>    owner_;
+    SharedGraphQueue                    owner_;
     Vec<graph_texture::SubmissionToken> tokens_;
     GraphSubmissionStatus               status_ { GraphSubmissionStatus::Submitted };
     Option<GraphExecutionError>         error_;
     Option<GraphExecutionErrorSnapshot> diagnostic_;
     friend class GraphQueueProgram;
-    explicit GraphSubmission(rstd::sync::Arc<GraphQueueState> owner): owner_(rstd::move(owner)) {}
+    explicit GraphSubmission(SharedGraphQueue owner): owner_(rstd::move(owner)) {}
 
 public:
     GraphSubmission(GraphSubmission&&) = default;
@@ -72,11 +72,13 @@ public:
             if (ready.is_err()) return Err(ready.unwrap_err());
             complete &= ready.unwrap();
         }
-        if (complete)
-            for (auto& queue : owner_->queues) {
+        if (complete && ! tokens_.is_empty()) {
+            auto owner = owner_->lock().unwrap();
+            for (auto& queue : owner->queues) {
                 auto retired = queue->Poll();
                 if (retired.is_err()) return Err(retired.unwrap_err());
             }
+        }
         return Ok(complete);
     }
     auto ready() -> Result<bool, graph_texture::Error> {
@@ -92,7 +94,8 @@ public:
             auto elapsed   = begin.elapsed().as_nanos().to_primitive();
             auto remaining = elapsed >= timeout ? graph_texture::Serial()
                                                 : timeout - graph_texture::Serial(elapsed);
-            auto waited    = owner_->queues[usize()]->wait(token, remaining);
+            auto owner     = owner_->lock().unwrap();
+            auto waited    = owner->queues[usize()]->wait(token, remaining);
             if (waited.is_err()) return Err(waited.unwrap_err());
         }
         auto retired = poll();
@@ -101,8 +104,9 @@ public:
     }
 };
 class GraphQueueProgram {
-    rstd::sync::Arc<GraphQueueState> state_;
-    explicit GraphQueueProgram(rstd::sync::Arc<GraphQueueState> state): state_(rstd::move(state)) {}
+    SharedGraphQueue state_;
+    bool used_ {};
+    explicit GraphQueueProgram(SharedGraphQueue state): state_(rstd::move(state)) {}
 
 public:
     GraphQueueProgram(GraphQueueProgram&&) = default;
@@ -113,10 +117,10 @@ public:
         auto prepared = PreparedGraphProgram::prepare(
             session, rstd::move(graph), rstd::move(bindings), backends, false);
         if (prepared.is_err()) return Err(prepared.unwrap_err());
-        auto state = rstd::sync::Arc<GraphQueueState>::make(prepared.unwrap());
-        for (const auto& batch : state->program.schedule().batches) {
+        GraphQueueState state(prepared.unwrap());
+        for (const auto& batch : state.program.schedule().batches) {
             const auto logical =
-                state->program.description().passes()[usize(batch.passes[usize()])].queue;
+                state.program.description().passes()[usize(batch.passes[usize()])].queue;
             Option<QueueParameters> selected;
             for (const auto& entry : assignments)
                 if (entry.logical.id == batch.queue.value) {
@@ -133,10 +137,10 @@ public:
                     (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT))))
                 return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
             usize index {};
-            while (index < state->queues.len() &&
-                   *state->queues[index]->queue().handle != *selected->handle)
+            while (index < state.queues.len() &&
+                   *state.queues[index]->queue().handle != *selected->handle)
                 ++index;
-            if (index == state->queues.len()) {
+            if (index == state.queues.len()) {
                 Option<Box<dyn<NativeQueueSubmit>>> delegate;
                 if (submitter)
                     delegate = Some(Box<dyn<NativeQueueSubmit>>::make(
@@ -149,9 +153,9 @@ public:
                         {},
                         {},
                         vrento::vulkan::GraphExecutionCause::Texture(context.unwrap_err()) });
-                state->queues.push(Box<TextureContext>::make(context.unwrap()));
+                state.queues.push(Box<TextureContext>::make(context.unwrap()));
             }
-            state->mapping.push(usize(index));
+            state.mapping.push(usize(index));
         }
         struct RangeOwner {
             GraphBindingSlot binding;
@@ -159,12 +163,12 @@ public:
             usize      batch;
         };
         Vec<RangeOwner> owners;
-        const auto&     schedule = state->program.schedule();
+        const auto&     schedule = state.program.schedule();
         for (usize batch {}; batch < schedule.batches.len(); ++batch) {
-            const auto& pass = state->program.description()
+            const auto& pass = state.program.description()
                                    .passes()[usize(schedule.batches[batch].passes[usize()])];
             for (const auto& use : pass.uses) {
-                auto            info = state->program.binding(use.binding).unwrap()->Info();
+                auto            info = state.program.binding(use.binding).unwrap()->Info();
                 Vec<GraphRange> ranges;
                 if (info.kind == GraphResourceKind::Buffer)
                     ranges.push(GraphRange(use.range));
@@ -182,7 +186,7 @@ public:
                     Vec<RangeOwner> next;
                     for (const auto& old : owners) {
                         bool overlaps =
-                            state->program.binding(old.binding).unwrap()->Info().identity ==
+                            state.program.binding(old.binding).unwrap()->Info().identity ==
                                 info.identity &&
                             (info.kind == GraphResourceKind::Buffer
                                  ? old.range.offset < range.offset + range.size &&
@@ -213,13 +217,13 @@ public:
                             }
                         }
                         auto source_family =
-                            state->queues[state->mapping[old.batch]]->queue().family_index;
+                            state.queues[state.mapping[old.batch]]->queue().family_index;
                         auto target_family =
-                            state->queues[state->mapping[batch]]->queue().family_index;
+                            state.queues[state.mapping[batch]]->queue().family_index;
                         if (old.batch != batch && source_family != target_family) {
                             auto transferred  = use;
                             transferred.range = intersection;
-                            state->handoffs.push({ old.batch, batch, transferred, old.binding });
+                            state.handoffs.push({ old.batch, batch, transferred, old.binding });
                         }
                     }
                     next.push({ use.binding, range, batch });
@@ -227,7 +231,7 @@ public:
                 }
             }
         }
-        return Ok(GraphQueueProgram(rstd::move(state)));
+        return Ok(GraphQueueProgram(SharedGraphQueue::make(rstd::move(state))));
     }
     auto execute() -> GraphSubmission {
         GraphSubmission result(state_.clone());
@@ -238,14 +242,15 @@ public:
             result.diagnostic_ = Some(GraphExecutionErrorSnapshot::capture(error));
             result.error_      = Some(rstd::move(error));
         };
-        if (state_->used) {
+        if (used_) {
             fail(GraphExecutionError { GraphExecutionStage::Record });
             return result;
         }
-        state_->used         = true;
-        const auto& schedule = state_->program.schedule();
+        used_ = true;
+        auto state = state_->lock().unwrap();
+        const auto& schedule = state->program.schedule();
         for (usize index {}; index < schedule.batches.len(); ++index) {
-            auto& queue = state_->queues[state_->mapping[index]];
+            auto& queue = state->queues[state->mapping[index]];
             auto  begun = queue->Begin();
             if (begun.is_err()) {
                 fail(GraphExecutionError {
@@ -267,7 +272,7 @@ public:
                     break;
                 }
             }
-            for (const auto& handoff : state_->handoffs)
+            for (const auto& handoff : state->handoffs)
                 if (! wait_error && handoff.target == index) {
                     auto waited = add_wait(handoff.source);
                     if (waited.is_err()) wait_error = Some(waited.unwrap_err());
@@ -280,17 +285,17 @@ public:
                                                (rstd::move(wait_error)).unwrap()) });
                 break;
             }
-            auto recorded = state_->program.record_batch(index, work);
+            auto recorded = state->program.record_batch(index, work);
             if (recorded.is_err()) {
                 fail(recorded.unwrap_err());
                 break;
             }
             bool release_failed {};
-            for (const auto& handoff : state_->handoffs)
+            for (const auto& handoff : state->handoffs)
                 if (handoff.source == index) {
                     auto destination =
-                        state_->queues[state_->mapping[handoff.target]]->queue().family_index;
-                    auto released = state_->program.binding(handoff.source_binding)
+                        state->queues[state->mapping[handoff.target]]->queue().family_index;
+                    auto released = state->program.binding(handoff.source_binding)
                                         .unwrap()
                                         ->Release(work, destination, handoff.use);
                     if (released.is_err()) {

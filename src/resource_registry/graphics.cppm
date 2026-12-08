@@ -1134,18 +1134,18 @@ public:
         auto state = outcome_.lock().unwrap();
         return state->diagnostic.clone();
     }
-    auto take_error() -> Option<resource::ResourceError> {
+    auto take_error() const -> Option<resource::ResourceError> {
         auto state = outcome_.lock().unwrap();
         return state->error.take();
     }
-    void fail(resource::ResourceError error) {
+    void fail(resource::ResourceError error) const {
         auto state = outcome_.lock().unwrap();
         if (state->started || state->status != PipelineReadiness::Pending) return;
         state->status     = PipelineReadiness::Failed;
         state->diagnostic = Some(resource::ResourceErrorSnapshot::capture(error));
         state->error      = Some(rstd::move(error));
     }
-    void cancel() {
+    void cancel() const {
         auto state = outcome_.lock().unwrap();
         if (! state->started && state->status == PipelineReadiness::Pending) {
             state->status     = PipelineReadiness::Failed;
@@ -1155,7 +1155,7 @@ public:
             state->diagnostic = Some(resource::ResourceErrorSnapshot::capture(*state->error));
         }
     }
-    void execute(const Device& device) {
+    void execute(const Device& device) const {
         {
             auto state = outcome_.lock().unwrap();
             if (state->started || state->status != PipelineReadiness::Pending) return;

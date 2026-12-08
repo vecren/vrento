@@ -18,7 +18,7 @@ struct ScalarMatrix {
 };
 
 struct Node {
-    vrento::NodeState<Node, ScalarMatrix> state { *this };
+    mutable vrento::NodeState<Node, ScalarMatrix> state { *this };
     auto&                                 NodeState() { return state; }
     const auto&                           NodeState() const { return state; }
 };

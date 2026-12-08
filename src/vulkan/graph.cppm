@@ -676,17 +676,17 @@ struct ExecutionStatistics {
 class ExecutionCounters {
     using Counter = rstd::sync::atomic::Atomic<u64>;
     Counter     frames_, instances_, pending_, failures_, records_, record_failures_;
-    static void increment(Counter& value) {
+    static void increment(const Counter& value) {
         value.fetch_add(u64(1), rstd::sync::atomic::Ordering::Relaxed);
     }
 
 public:
-    void frame() { increment(frames_); }
-    void instantiate() { increment(instances_); }
-    void pending() { increment(pending_); }
-    void fail() { increment(failures_); }
-    void record() { increment(records_); }
-    void record_failed() { increment(record_failures_); }
+    void frame() const { increment(frames_); }
+    void instantiate() const { increment(instances_); }
+    void pending() const { increment(pending_); }
+    void fail() const { increment(failures_); }
+    void record() const { increment(records_); }
+    void record_failed() const { increment(record_failures_); }
     auto snapshot() const -> ExecutionStatistics {
         auto read = [](const Counter& value) {
             return value.load(rstd::sync::atomic::Ordering::Relaxed).to_primitive();
@@ -1107,30 +1107,11 @@ class PreparedGraphProgram {
                               Option<rstd::sync::Arc<dyn<VulkanPass>>> bound = {})
             : input(rstd::move(bound)), commands(rstd::move(command)) {}
     };
-    struct Data {
-        DeviceSession                                            session;
-        VulkanPassSet                                            graph;
-        const GraphExecutionPlan&                                plan;
-        Option<rstd::sync::Arc<CompiledExecution>>               execution;
-        Option<rstd::sync::Arc<Vec<usize>>>                      routes;
-        GraphBindings                                            bindings;
-        Option<rstd::sync::Arc<dyn<rstd::any::Any>>>             native_owner;
-        Option<rstd::sync::Arc<ExecutionCounters>>               counters;
-        Vec<PreparedPass>                                        passes;
-        Vec<PreparedGroup>                                       groups;
-        usize                                                    scope_count {};
-        bool                                                     merge_scopes {}, group_ready {};
-        usize                                                    next_group {};
-        Option<graph_texture::SubmissionReceipt>                 receipt;
-        Data(DeviceSession device, VulkanPassSet description, GraphBindings resources)
-            : session(rstd::move(device)),
-              graph(rstd::move(description)),
-              plan(graph.frame_graph().inspect()),
-              bindings(rstd::move(resources)) {}
+    struct Prepared {
+        Vec<PreparedPass>  passes;
+        Vec<PreparedGroup> groups;
+        usize              scope_count {};
 
-        auto access_order(usize slot) const -> Option<slice<detail::CompiledResourceUse>> {
-            return execution ? Some((*execution)->accesses(slot)) : None();
-        }
         auto singleton_group(usize position) const -> const PreparedGroup* {
             if (groups.len() == passes.len()) return &groups[position];
             usize first {}, end = groups.len();
@@ -1144,6 +1125,34 @@ class PreparedGraphProgram {
             if (first == groups.len() || groups[first].last != position) return nullptr;
             auto start = first == usize() ? usize() : groups[first - usize(1)].last + usize(1);
             return start == position ? &groups[first] : nullptr;
+        }
+    };
+    struct Progress {
+        Option<rstd::sync::Arc<Vec<usize>>> routes;
+        Prepared                            prepared;
+        bool                                group_ready {};
+        usize                               next_group {};
+    };
+    struct Data {
+        DeviceSession                                            session;
+        VulkanPassSet                                            graph;
+        const GraphExecutionPlan&                                plan;
+        Option<rstd::sync::Arc<CompiledExecution>>                execution;
+        GraphBindings                                            bindings;
+        Option<rstd::sync::Arc<dyn<rstd::any::Any>>>              native_owner;
+        Option<rstd::sync::Arc<ExecutionCounters>>               counters;
+        bool                                                     merge_scopes {};
+        Option<graph_texture::SubmissionReceipt>                 receipt;
+        rstd::sync::Mutex<Progress>                              progress;
+        rstd::sync::OnceLock<Prepared>                            prepared;
+        Data(DeviceSession device, VulkanPassSet description, GraphBindings resources)
+            : session(rstd::move(device)),
+              graph(rstd::move(description)),
+              plan(graph.frame_graph().inspect()),
+              bindings(rstd::move(resources)) {}
+
+        auto access_order(usize slot) const -> Option<slice<detail::CompiledResourceUse>> {
+            return execution ? Some((*execution)->accesses(slot)) : None();
         }
     };
     rstd::sync::Arc<Data> data_;
@@ -1162,17 +1171,26 @@ class PreparedGraphProgram {
         auto store = detail::GraphProbe::span(probe, detail::GraphWork::StoreProgram);
         auto data = rstd::sync::Arc<Data>::make(
             rstd::move(session), rstd::move(graph), rstd::move(frozen).unwrap());
-        data->passes.reserve(data->plan.order.len());
-        data->groups.reserve(data->plan.order.len());
-        if (work) data->receipt = Some(work->receipt());
-        data->merge_scopes = merge_scopes;
-        data->execution    = rstd::move(execution);
+        {
+            auto initial = data.get_mut().unwrap();
+            if (work) initial->receipt = Some(work->receipt());
+            initial->merge_scopes = merge_scopes;
+            initial->execution    = rstd::move(execution);
+            const auto count = initial->plan.order.len();
+            if (count == usize()) {
+                (void)initial->prepared.set({});
+            } else {
+                auto progress = initial->progress.lock().unwrap();
+                progress->prepared.passes.reserve(count);
+                progress->prepared.groups.reserve(count);
+            }
+        }
         return Ok(PreparedGraphProgram(rstd::move(data)));
     }
 
     template<bool Compiled, typename Backends>
     auto advance(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
-        auto& data = *data_;
+        const auto& data = *data_;
         auto* probe = detail::GraphProbe::current();
         auto  dispatch = detail::GraphProbe::span(probe, detail::GraphWork::Dispatch);
         if (data.session.lost())
@@ -1183,29 +1201,32 @@ class PreparedGraphProgram {
         if (data.receipt &&
             (data.receipt->cancelled() || data.receipt->submitted() || data.receipt->uncertain()))
             return Err(GraphExecutionError { GraphExecutionStage::Prepare });
+        auto progress = data.progress.lock().unwrap();
+        if (data.prepared.get()) return Ok(FrameProgress::Ready);
+        auto& prepared_frame = progress->prepared;
         auto passes = data.graph.passes();
         auto order  = data.plan.order.as_slice();
         if constexpr (! Compiled) {
-            if (! data.routes) {
+            if (! progress->routes) {
                 auto routes = backends.resolve_passes(data.graph, order);
                 if (routes.is_err()) return Err(routes.unwrap_err());
                 if ((**routes).len() != passes.len())
                     return Err(GraphExecutionError { GraphExecutionStage::Schema });
-                data.routes = Some(routes.unwrap());
+                progress->routes = Some(routes.unwrap());
             }
         }
         const auto& routes = [&]() -> const Vec<usize>& {
             if constexpr (Compiled)
                 return (*data.execution)->routes;
             else
-                return **data.routes;
+                return **progress->routes;
         }();
         GraphPrepareContext context { data.session, data.bindings };
-        while (data.passes.len() < order.len()) {
-            auto        position = data.passes.len();
+        while (prepared_frame.passes.len() < order.len()) {
+            auto        position = prepared_frame.passes.len();
             auto        slot     = usize(order[position]);
             const auto& pass     = passes[slot];
-            if (! data.group_ready) {
+            if (! progress->group_ready) {
                 auto  group      = detail::GraphProbe::span(probe, detail::GraphWork::PrepareGroup);
                 usize last       = position;
                 Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>> group_scope;
@@ -1217,9 +1238,9 @@ class PreparedGraphProgram {
                     if (data.merge_scopes) {
                         if constexpr (Compiled) {
                             const auto& groups = (*data.execution)->groups;
-                            if (data.next_group < groups.len() &&
-                                groups[data.next_group].first == position) {
-                                const auto& group = groups[data.next_group];
+                            if (progress->next_group < groups.len() &&
+                                groups[progress->next_group].first == position) {
+                                const auto& group = groups[progress->next_group];
                                 last              = group.last;
                                 description       = &group.description;
                                 scope_plan        = &group.plan;
@@ -1251,15 +1272,15 @@ class PreparedGraphProgram {
                     }
                     if (! scope->ready()) return Ok(FrameProgress::Pending);
                     if constexpr (Compiled) {
-                        if (last != position) ++data.next_group;
+                        if (last != position) ++progress->next_group;
                     }
                     group_scope = Some(scope->take_ready());
-                    ++data.scope_count;
+                    ++prepared_frame.scope_count;
                 }
-                data.groups.push({ last, rstd::move(group_scope) });
-                data.group_ready = true;
+                prepared_frame.groups.push({ last, rstd::move(group_scope) });
+                progress->group_ready = true;
             }
-            const auto& group = data.groups[data.groups.len() - usize(1)];
+            const auto& group = prepared_frame.groups[prepared_frame.groups.len() - usize(1)];
             context.scope     = group.scope.clone();
             auto prepare      = detail::GraphProbe::span(probe, detail::GraphWork::PreparePass);
             auto prepared = backends.prepare_at(routes[slot], pass, context);
@@ -1271,9 +1292,10 @@ class PreparedGraphProgram {
             }
             if (! prepared->ready()) return Ok(FrameProgress::Pending);
             auto pack = detail::GraphProbe::span(probe, detail::GraphWork::PackPass);
-            data.passes.push(PreparedPass(prepared->take_ready()));
-            if (position == group.last) data.group_ready = false;
+            prepared_frame.passes.push(PreparedPass(prepared->take_ready()));
+            if (position == group.last) progress->group_ready = false;
         }
+        (void)data.prepared.set(rstd::exchange(prepared_frame, Prepared {}));
         return Ok(FrameProgress::Ready);
     }
 
@@ -1307,8 +1329,13 @@ public:
         if (advanced.is_err()) return Err(advanced.unwrap_err());
         return Ok(rstd::move(program));
     }
-    auto ready() const -> bool { return data_->passes.len() == data_->plan.order.len(); }
-    auto scope_count() const -> usize { return data_->scope_count; }
+    auto ready() const -> bool { return data_->prepared.get().is_some(); }
+    auto scope_count() const -> usize {
+        if (auto prepared = data_->prepared.get()) return (*prepared)->scope_count;
+        auto progress = data_->progress.lock().unwrap();
+        if (auto prepared = data_->prepared.get()) return (*prepared)->scope_count;
+        return progress->prepared.scope_count;
+    }
     auto description() const -> const VulkanPassSet& { return data_->graph; }
     auto schedule() const -> const GraphExecutionPlan& { return data_->plan; }
     auto binding(GraphBindingSlot slot) const -> Option<ref<dyn<GraphBinding>>> {
@@ -1316,13 +1343,14 @@ public:
     }
     auto record_batch(usize batch, graph_texture::Submission& work) const
         -> Result<empty, GraphExecutionError> {
-        if (! ready()) return Err(GraphExecutionError { GraphExecutionStage::Record });
+        auto prepared = data_->prepared.get();
+        if (! prepared) return Err(GraphExecutionError { GraphExecutionStage::Record });
         if (data_->receipt && ! data_->receipt->same(work.receipt()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
         if (batch >= data_->plan.batches.len() ||
             data_->plan.batches[batch].passes.len() != usize(1))
             return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
-        const auto* group = data_->singleton_group(batch);
+        const auto* group = (*prepared)->singleton_group(batch);
         if (! group) return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
         work.retain(data_.clone());
         auto        slot = usize(data_->plan.batches[batch].passes[usize()]);
@@ -1330,7 +1358,7 @@ public:
         return record_prepared_pass(data_->session,
                                     pass,
                                     data_->bindings,
-                                    data_->passes[batch].commands,
+                                    (*prepared)->passes[batch].commands,
                                     group->scope,
                                     work,
                                     true,
@@ -1342,7 +1370,8 @@ public:
     auto record(graph_texture::Submission& work) const -> Result<empty, GraphExecutionError> {
         auto span =
             detail::GraphProbe::span(detail::GraphProbe::current(), detail::GraphWork::Record);
-        if (! ready()) return Err(GraphExecutionError { GraphExecutionStage::Record });
+        auto prepared = data_->prepared.get();
+        if (! prepared) return Err(GraphExecutionError { GraphExecutionStage::Record });
         if (data_->receipt && ! data_->receipt->same(work.receipt()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
         if (data_->session.lost())
@@ -1361,7 +1390,7 @@ public:
         // Hold the whole execution snapshot even if a later recorder fails.
         work.retain(data_.clone());
         usize first {};
-        for (const auto& group : data_->groups) {
+        for (const auto& group : (*prepared)->groups) {
             auto last = group.last;
             if (last > first)
                 for (usize index = first; index <= last; ++index) {
@@ -1383,7 +1412,7 @@ public:
                     record_prepared_pass(data_->session,
                                          pass,
                                          data_->bindings,
-                                         data_->passes[index].commands,
+                                         (*prepared)->passes[index].commands,
                                          group.scope,
                                          work,
                                          index == first,

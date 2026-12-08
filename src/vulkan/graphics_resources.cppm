@@ -11,25 +11,25 @@ struct SharedDescriptorBufferUse {
     VkDescriptorType          type { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER };
 };
 class PreparedGraphicsResources {
-    Arc<resource_registry::RenderResourceSystem> resources_;
+    Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources_;
     PreparedGraphicsLayouts                      layouts_;
     Option<resource::DescriptorBindingHandle>    shared_descriptor_;
     Arc<GraphicsCompileResources>                compilation_;
 
 public:
-    PreparedGraphicsResources(Arc<resource_registry::RenderResourceSystem> resources,
+    PreparedGraphicsResources(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
                               PreparedGraphicsLayouts                      layouts,
                               Option<resource::DescriptorBindingHandle>    descriptor,
-                              GraphicsCompileResources                     compilation)
+                              Arc<GraphicsCompileResources>                compilation)
         : resources_(rstd::move(resources)),
           layouts_(rstd::move(layouts)),
           shared_descriptor_(descriptor),
-          compilation_(Arc<GraphicsCompileResources>::make(rstd::move(compilation))) {}
+          compilation_(rstd::move(compilation)) {}
     PreparedGraphicsResources(const PreparedGraphicsResources&) = delete;
     ~PreparedGraphicsResources() {
-        if (shared_descriptor_) resources_->RemovePreparedDescriptor(*shared_descriptor_);
+        if (shared_descriptor_) resources_->lock().unwrap()->RemovePreparedDescriptor(*shared_descriptor_);
     }
-    static auto prepare(Arc<resource_registry::RenderResourceSystem> resources,
+    static auto prepare(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
                         slice<PassInput> descriptions, slice<SharedDescriptorBufferUse> shared,
                         Vec<PipelineLayoutRequirement> additional = {},
                         PipelineLayoutPolicy           policy     = {})
@@ -39,10 +39,11 @@ public:
                 .kind    = resource::ResourceErrorKind::MissingDefinition,
                 .message = "shared descriptor buffers do not match the layout"_Str });
         };
-        if (! resources->Ready()) return invalid();
-        auto session = resources->TextureContext().session();
+        auto owner = resources->lock().unwrap();
+        if (! owner->Ready()) return invalid();
+        auto session = owner->TextureContext().session();
         auto planned = prepare_graphics_layouts(
-            *resources, session.device(), descriptions, rstd::move(additional), policy);
+            *owner, session.device(), descriptions, rstd::move(additional), policy);
         if (planned.is_err()) return Err(planned.unwrap_err());
         auto                           layouts = planned.unwrap();
         Vec<SharedDescriptorBufferUse> unique;
@@ -70,7 +71,7 @@ public:
             if (! policy.shared_set || layouts.assignments.entries.is_empty()) return invalid();
             Vec<resource_registry::DescriptorBufferBinding> buffers;
             for (const auto& use : unique) {
-                auto prepared = resources->Prepared().Resolve(use.buffer);
+                auto prepared = owner->Prepared().Resolve(use.buffer);
                 if (! prepared) return invalid();
                 const auto& allocation = (**prepared).buffer.physical->buffer;
                 buffers.push({ .binding = use.binding.to_primitive(),
@@ -80,7 +81,7 @@ public:
                                .type    = use.type });
             }
             auto prepared =
-                resources->PrepareDescriptor(session.device(),
+                owner->PrepareDescriptor(session.device(),
                                              layouts.assignments.entries.first().unwrap()->layout,
                                              *policy.shared_set,
                                              {},
@@ -92,7 +93,7 @@ public:
         PipelineLayoutAssignments assignments;
         assignments.entries = layouts.assignments.entries.clone();
         auto compilation =
-            GraphicsCompileResources(session, resources.clone(), rstd::move(assignments));
+            Arc<GraphicsCompileResources>::make(session, resources.clone(), rstd::move(assignments));
         return Ok(Arc<PreparedGraphicsResources>::make(
             rstd::move(resources), rstd::move(layouts), descriptor, rstd::move(compilation)));
     }
@@ -105,7 +106,7 @@ public:
     }
     auto compilation() const -> Arc<GraphicsCompileResources> { return compilation_.clone(); }
     auto pipeline(resource::PipelineUseHandle use) const
-        -> Option<ref<resource_registry::PipelinePreparation>> {
+        -> Option<resource_registry::PipelinePreparation> {
         return compilation_->prepared(use);
     }
 };

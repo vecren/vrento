@@ -84,8 +84,8 @@ TEST(PreparedGraphicsResources, SharedBindingsAndDescriptorLifetime) {
     auto created       = DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
     auto session   = created.unwrap();
-    auto resources = rstd::sync::Arc<vrento::resource_registry::RenderResourceSystem>::make();
-    ASSERT_TRUE(resources->Initialize(session));
+    auto resources = rstd::sync::Arc<rstd::sync::Mutex<vrento::resource_registry::RenderResourceSystem>>::make();
+    ASSERT_TRUE(resources->lock().unwrap()->Initialize(session));
     resource::ResourcePlan    plan { .generation = u64(1) };
     resource::BufferUseHandle buffer { .index = u64(), .generation = u64(1) };
     plan.buffers.push(
@@ -97,10 +97,10 @@ TEST(PreparedGraphicsResources, SharedBindingsAndDescriptorLifetime) {
     SharedBytes bytes;
     auto        provider = dyn<resource::BufferContentProvider>::from_ref(bytes);
     auto        transaction =
-        resources->BeginPreparePlan(plan, { .buffer = Some(provider.as_mut_ref()) }).unwrap();
-    EXPECT_EQ(resources->ContinuePreparePlan(transaction).unwrap(),
+        resources->lock().unwrap()->BeginPreparePlan(plan, { .buffer = Some(provider.as_mut_ref()) }).unwrap();
+    EXPECT_EQ(resources->lock().unwrap()->ContinuePreparePlan(transaction).unwrap(),
               vrento::resource_registry::ResourcePrepareProgress::Complete);
-    resources->CommitPreparePlan(transaction).unwrap();
+    resources->lock().unwrap()->CommitPreparePlan(transaction).unwrap();
     auto requirements = [] {
         Vec<PipelineLayoutRequirement> values;
         values.push(Requirement(u64(1), u32(), true));
@@ -114,7 +114,7 @@ TEST(PreparedGraphicsResources, SharedBindingsAndDescriptorLifetime) {
             .unwrap());
     auto descriptor = (*prepared)->shared_descriptor().unwrap();
     EXPECT_TRUE((*prepared)->layouts().Resolve({ .index = u64(1), .generation = u64(1) }));
-    auto snapshot    = resources->Prepared().Resolve(descriptor).unwrap()->clone();
+    auto snapshot    = resources->lock().unwrap()->Prepared().Resolve(descriptor).unwrap()->clone();
     auto compilation = (*prepared)->compilation();
     auto lifetime    = resources.downgrade();
     uses.push({ u32(1), u64(43), buffer });
@@ -122,9 +122,9 @@ TEST(PreparedGraphicsResources, SharedBindingsAndDescriptorLifetime) {
         PreparedGraphicsResources::prepare(
             resources.clone(), {}, uses.as_slice(), requirements(), { .shared_set = Some(u32()) })
             .is_err());
-    EXPECT_TRUE(resources->Prepared().Resolve(descriptor));
+    EXPECT_TRUE(resources->lock().unwrap()->Prepared().Resolve(descriptor));
     prepared = None();
-    EXPECT_FALSE(resources->Prepared().Resolve(descriptor));
+    EXPECT_FALSE(resources->lock().unwrap()->Prepared().Resolve(descriptor));
     EXPECT_NE(snapshot.set_handle(), VK_NULL_HANDLE);
     {
         [[maybe_unused]] auto released = rstd::move(resources);

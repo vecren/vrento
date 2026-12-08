@@ -8,10 +8,17 @@ import vrento.tests.pass_set;
 
 using namespace rstd::prelude;
 using rstd::sync::Arc;
+using rstd::sync::Mutex;
 using namespace rstd::literals;
 
 namespace
 {
+auto begin_resource_frame(
+    const Arc<Mutex<vrento::resource_registry::RenderResourceSystem>>& resources)
+    -> vrento::texture::Submission {
+    return resources->lock().unwrap()->BeginFrame().unwrap();
+}
+
 template<class T>
 auto make_test_pass(rstd::uint64_t scope, rstd::uint64_t revision,
                     vrento::vulkan::PassExecutionInfo execution, T desc)
@@ -76,10 +83,10 @@ struct State {
 struct Configuration {
     using PassDescriptor = vrento::pass::PassDesc;
     vk::VulkanPassIO                  io;
-    Arc<State>                        state;
+    Arc<Mutex<State>>                        state;
     Arc<array<VkViewport, 1>>         viewports;
     VkPipelineViewportStateCreateInfo viewport;
-    explicit Configuration(Arc<State> owner)
+    explicit Configuration(Arc<Mutex<State>> owner)
         : state(rstd::move(owner)),
           viewports(Arc<array<VkViewport, 1>>::make()),
           viewport { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO } {
@@ -92,9 +99,9 @@ struct UnregisteredDesc {
     vk::VulkanPassIO io;
 };
 struct Commands {
-    Arc<State> state;
+    Arc<Mutex<State>> state;
     auto       Record(vk::GraphRecordContext&) const -> Result<empty, vk::GraphExecutionError> {
-        ++state->recorded;
+        ++state->lock().unwrap()->recorded;
         return Ok(empty {});
     }
 };
@@ -105,7 +112,7 @@ struct FrameInput {
 };
 struct Native {
     using FrameData = FrameInput;
-    Arc<State> state;
+    Arc<Mutex<State>> state;
     auto       Instantiate(const vk::GraphPrepareContext&, Arc<FrameInput>) const
         -> Result<vrento::vulkan::Preparation<Arc<dyn<vk::VulkanPass>>>, vk::GraphExecutionError>;
     auto Instantiate(const vk::GraphPrepareContext& context) const
@@ -127,25 +134,25 @@ namespace vrento_test::renderer
 {
 auto Native::Instantiate(const vk::GraphPrepareContext&, Arc<FrameInput> input) const
     -> Result<vrento::vulkan::Preparation<Arc<dyn<vk::VulkanPass>>>, vk::GraphExecutionError> {
-    ++state->instantiated;
-    if (input) state->observed = input->value;
-    if (state->frame_pending) {
-        --state->frame_pending;
+    ++state->lock().unwrap()->instantiated;
+    if (input) state->lock().unwrap()->observed = input->value;
+    if (state->lock().unwrap()->frame_pending) {
+        --state->lock().unwrap()->frame_pending;
         return Ok(vrento::vulkan::PendingPreparation {});
     }
-    if (state->frame_fail) return Err(vk::GraphExecutionError { vk::GraphExecutionStage::Prepare });
+    if (state->lock().unwrap()->frame_fail) return Err(vk::GraphExecutionError { vk::GraphExecutionStage::Prepare });
     return Ok(Arc<dyn<vk::VulkanPass>>::make(Commands { state.clone() }));
 }
 auto Compiler::Compile(const Configuration& desc, const vk::PassExecutionInfo&,
                        const vk::PassCompileContext&)
     -> Result<vrento::vulkan::Preparation<Arc<dyn<vk::VulkanPass>>>, vk::GraphExecutionError> {
     rstd_assert(desc.viewport.pViewports == desc.viewports->data());
-    ++desc.state->compiled;
-    if (desc.state->pending) {
-        --desc.state->pending;
+    ++desc.state->lock().unwrap()->compiled;
+    if (desc.state->lock().unwrap()->pending) {
+        --desc.state->lock().unwrap()->pending;
         return Ok(vrento::vulkan::PendingPreparation {});
     }
-    if (desc.state->fail) {
+    if (desc.state->lock().unwrap()->fail) {
         vk::GraphExecutionError error { vk::GraphExecutionStage::Prepare };
         error.cause =
             vrento::vulkan::GraphExecutionCause::Resource(vrento::resource::ResourceError {
@@ -167,7 +174,7 @@ TEST(VulkanRenderer, LostDeviceRemainsTheCompileFailureCause) {
         return make_test_pass(48,
                               1,
                               vk::PassExecutionInfo { .id = { 1 }, .kind = 7 },
-                              Configuration(Arc<State>::make()));
+                              Configuration(Arc<Mutex<State>>::make()));
     };
     session.observe_result(VK_ERROR_DEVICE_LOST);
     Vec<vk::PassInput> descriptions;
@@ -188,7 +195,7 @@ TEST(VulkanRenderer, TypedDescriptionPendingAndFrameRevision) {
     vk::Renderer renderer(session);
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
-    auto                  state = Arc<State>::make();
+    auto                  state = Arc<Mutex<State>>::make();
     fg::FrameGraphBuilder builder(44);
     builder.add_pass({ 4 }).unwrap();
     auto               graph = rstd::move(builder).finish().unwrap();
@@ -201,7 +208,7 @@ TEST(VulkanRenderer, TypedDescriptionPendingAndFrameRevision) {
     EXPECT_TRUE(renderer.pending());
     EXPECT_FALSE(renderer.compiled().is_some());
     renderer.continue_compile(renderer.status().id).unwrap();
-    EXPECT_EQ(state->compiled, 2u);
+    EXPECT_EQ(state->lock().unwrap()->compiled, 2u);
     auto compiled = renderer.compiled().unwrap();
     renderer.clear();
     ASSERT_EQ(compiled.descriptions().len(), usize(1));
@@ -223,8 +230,8 @@ TEST(VulkanRenderer, TypedDescriptionPendingAndFrameRevision) {
     auto work    = context.Begin().unwrap();
     frame.record(work).unwrap();
     context.wait(context.Submit(rstd::move(work)).unwrap()).unwrap();
-    EXPECT_EQ(state->instantiated, 1u);
-    EXPECT_EQ(state->recorded, 1u);
+    EXPECT_EQ(state->lock().unwrap()->instantiated, 1u);
+    EXPECT_EQ(state->lock().unwrap()->recorded, 1u);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(VulkanRenderer, ReusesImmutableDescriptionsAndKeepsPreviousOnFailure) {
@@ -234,8 +241,8 @@ TEST(VulkanRenderer, ReusesImmutableDescriptionsAndKeepsPreviousOnFailure) {
     vk::Renderer renderer(session);
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
-    auto state     = Arc<State>::make();
-    state->pending = 0;
+    auto state     = Arc<Mutex<State>>::make();
+    state->lock().unwrap()->pending = 0;
     fg::FrameGraphBuilder builder(46);
     builder.add_pass({ 1 }).unwrap();
     auto graph     = rstd::move(builder).finish().unwrap();
@@ -265,8 +272,8 @@ TEST(VulkanRenderer, ReusesImmutableDescriptionsAndKeepsPreviousOnFailure) {
         prepared.record(work).unwrap();
         queue.wait(queue.Submit(rstd::move(work)).unwrap()).unwrap();
     }
-    EXPECT_EQ(state->compiled, 1u);
-    EXPECT_EQ(state->recorded, 3u);
+    EXPECT_EQ(state->lock().unwrap()->compiled, 1u);
+    EXPECT_EQ(state->lock().unwrap()->recorded, 3u);
     EXPECT_EQ(renderer.statistics().graph_compiles, 1u);
     EXPECT_EQ(renderer.statistics().native_compiles, 1u);
     EXPECT_EQ(renderer.statistics().compile_requests, 4u);
@@ -289,10 +296,10 @@ TEST(VulkanRenderer, ReusesImmutableDescriptionsAndKeepsPreviousOnFailure) {
     Vec<vk::PassInput> changed;
     changed.push(rstd::move(next));
     renderer.compile(graph, rstd::move(changed)).unwrap();
-    EXPECT_EQ(state->compiled, 2u);
+    EXPECT_EQ(state->lock().unwrap()->compiled, 2u);
     EXPECT_EQ(renderer.status().reason, vk::CompileReason::Description);
     EXPECT_EQ(renderer.statistics().compile_failures, 1u);
-    auto               waiting = Arc<State>::make();
+    auto               waiting = Arc<Mutex<State>>::make();
     Vec<vk::PassInput> pending;
     pending.push(make_test_pass(
         46, 3, vk::PassExecutionInfo { .id = { 1 }, .kind = 7 }, Configuration(waiting.clone())));
@@ -313,9 +320,9 @@ TEST(VulkanRenderer, CompileTransactionsRejectStaleContinuationAndKeepCompletedP
     builder.add_pass({ 1 }).unwrap();
     builder.add_pass({ 2 }).unwrap();
     auto graph     = rstd::move(builder).finish().unwrap();
-    auto first     = Arc<State>::make();
-    auto second    = Arc<State>::make();
-    first->pending = second->pending = 0;
+    auto first     = Arc<Mutex<State>>::make();
+    auto second    = Arc<Mutex<State>>::make();
+    first->lock().unwrap()->pending = second->lock().unwrap()->pending = 0;
     auto descriptions                = [&](unsigned revision) {
         Vec<vk::PassInput> values;
         values.push(make_test_pass(47,
@@ -332,24 +339,24 @@ TEST(VulkanRenderer, CompileTransactionsRejectStaleContinuationAndKeepCompletedP
     auto previous     = renderer.compiled().unwrap();
     auto completed_id = renderer.status().id;
     EXPECT_TRUE(renderer.ready());
-    second->pending = 2;
+    second->lock().unwrap()->pending = 2;
     EXPECT_EQ(renderer.compile(graph, descriptions(2)).unwrap(), vk::CompileProgress::Pending);
     auto pending_id = renderer.status().id;
     EXPECT_NE(pending_id, completed_id);
     EXPECT_FALSE(renderer.ready());
-    EXPECT_EQ(first->compiled, 2u);
+    EXPECT_EQ(first->lock().unwrap()->compiled, 2u);
     EXPECT_TRUE(renderer.continue_compile(completed_id).is_err());
     EXPECT_FALSE(renderer.cancel_compile(completed_id));
     EXPECT_EQ(renderer.status().id, pending_id);
     EXPECT_EQ(renderer.continue_compile(pending_id).unwrap(), vk::CompileProgress::Pending);
-    EXPECT_EQ(first->compiled, 2u);
+    EXPECT_EQ(first->lock().unwrap()->compiled, 2u);
     renderer.continue_compile(pending_id).unwrap();
-    EXPECT_EQ(first->compiled, 2u);
-    EXPECT_EQ(second->compiled, 4u);
+    EXPECT_EQ(first->lock().unwrap()->compiled, 2u);
+    EXPECT_EQ(second->lock().unwrap()->compiled, 4u);
     EXPECT_TRUE(renderer.ready());
     EXPECT_TRUE(renderer.continue_compile(pending_id).is_err());
 
-    second->pending = 1;
+    second->lock().unwrap()->pending = 1;
     EXPECT_EQ(renderer.compile(graph, descriptions(3)).unwrap(), vk::CompileProgress::Pending);
     auto replaced_id    = renderer.status().id;
     auto malformed      = descriptions(4);
@@ -365,7 +372,7 @@ TEST(VulkanRenderer, CompileTransactionsRejectStaleContinuationAndKeepCompletedP
     EXPECT_TRUE(renderer.continue_compile(replaced_id).is_err());
     EXPECT_EQ(previous.description().scope(), 47u);
 
-    second->pending = 1;
+    second->lock().unwrap()->pending = 1;
     EXPECT_EQ(renderer.compile(graph, descriptions(5)).unwrap(), vk::CompileProgress::Pending);
     auto cancelled_id = renderer.status().id;
     EXPECT_TRUE(renderer.cancel_compile(cancelled_id));
@@ -374,7 +381,7 @@ TEST(VulkanRenderer, CompileTransactionsRejectStaleContinuationAndKeepCompletedP
     EXPECT_TRUE(renderer.continue_compile(cancelled_id).is_err());
     renderer.compile(graph, descriptions(6)).unwrap();
     EXPECT_TRUE(renderer.ready());
-    second->fail = true;
+    second->lock().unwrap()->fail = true;
     EXPECT_EQ(renderer.compile(graph, descriptions(7)).unwrap_err().stage,
               vk::GraphExecutionStage::Prepare);
     EXPECT_EQ(renderer.status().state, vk::CompileState::Failed);
@@ -401,8 +408,8 @@ TEST(VulkanRenderer, StandalonePassRetainsPendingDescription) {
     vk::Renderer renderer(session);
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
-    auto state       = Arc<State>::make();
-    state->pending   = 2;
+    auto state       = Arc<Mutex<State>>::make();
+    state->lock().unwrap()->pending   = 2;
     auto description = Configuration(state.clone());
     auto weak        = description.viewports.downgrade();
     auto result      = renderer.compile_pass(make_test_pass(
@@ -418,7 +425,7 @@ TEST(VulkanRenderer, StandalonePassRetainsPendingDescription) {
     auto pass = renderer.compiled_pass();
     renderer.clear();
     EXPECT_TRUE(weak.upgrade());
-    EXPECT_EQ(state->compiled, 3u);
+    EXPECT_EQ(state->lock().unwrap()->compiled, 3u);
     {
         auto              context = vk::TextureContext::create(session).unwrap();
         auto              work    = context.Begin().unwrap();
@@ -427,7 +434,7 @@ TEST(VulkanRenderer, StandalonePassRetainsPendingDescription) {
                      Box<dyn<vk::GraphicsScopeBackend>>::make(vk::GraphicsScopeCache {}),
                      work)
             .unwrap();
-        EXPECT_EQ(state->recorded, 1u);
+        EXPECT_EQ(state->lock().unwrap()->recorded, 1u);
         pass = None();
         EXPECT_TRUE(weak.upgrade());
     }
@@ -614,10 +621,10 @@ TEST(VulkanRenderer, FramePendingKeepsInputsAndCompletedNativePasses) {
     vk::Renderer renderer(session);
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
-    auto first     = Arc<State>::make();
-    auto second    = Arc<State>::make();
-    first->pending = second->pending = 0;
-    second->frame_pending            = 2;
+    auto first     = Arc<Mutex<State>>::make();
+    auto second    = Arc<Mutex<State>>::make();
+    first->lock().unwrap()->pending = second->lock().unwrap()->pending = 0;
+    second->lock().unwrap()->frame_pending            = 2;
     fg::FrameGraphBuilder builder(72);
     builder.add_pass({ 1 }).unwrap();
     builder.add_pass({ 2 }).unwrap();
@@ -628,8 +635,8 @@ TEST(VulkanRenderer, FramePendingKeepsInputsAndCompletedNativePasses) {
         72, 1, vk::PassExecutionInfo { .id = { 2 }, .kind = 7 }, Configuration(second.clone())));
     renderer.compile(rstd::move(builder).finish().unwrap(), rstd::move(descriptions)).unwrap();
     auto compiled  = renderer.compiled().unwrap();
-    auto resources = Arc<vrento::resource_registry::RenderResourceSystem>::make();
-    ASSERT_TRUE(resources->Initialize(session));
+    auto resources = Arc<Mutex<vrento::resource_registry::RenderResourceSystem>>::make();
+    ASSERT_TRUE(resources->lock().unwrap()->Initialize(session));
     auto request = [&] {
         vk::GraphFrameRequest value { .bindings = compiled.make_bindings(),
                                       .scopes   = Box<dyn<vk::GraphicsScopeBackend>>::make(
@@ -639,20 +646,20 @@ TEST(VulkanRenderer, FramePendingKeepsInputsAndCompletedNativePasses) {
         return value;
     };
     auto frame = vk::GraphFrame::begin(
-                     resources.clone(), compiled, request(), resources->BeginFrame().unwrap())
+                     resources.clone(), compiled, request(), begin_resource_frame(resources))
                      .unwrap();
     renderer.clear();
     EXPECT_EQ(frame.record().unwrap_err().stage, vk::GraphExecutionStage::Record);
     EXPECT_EQ(frame.advance().unwrap(), vk::FrameProgress::Pending);
     EXPECT_EQ(frame.advance().unwrap(), vk::FrameProgress::Pending);
     frame.advance().unwrap();
-    EXPECT_EQ(first->instantiated, 1u);
-    EXPECT_EQ(second->instantiated, 3u);
+    EXPECT_EQ(first->lock().unwrap()->instantiated, 1u);
+    EXPECT_EQ(second->lock().unwrap()->instantiated, 3u);
     EXPECT_EQ(renderer.statistics().execution.frame_preparations, 1u);
     EXPECT_EQ(renderer.statistics().execution.native_instantiations, 4u);
     EXPECT_EQ(renderer.statistics().execution.native_pending, 2u);
-    EXPECT_EQ(first->observed, 17u);
-    EXPECT_EQ(second->observed, 29u);
+    EXPECT_EQ(first->lock().unwrap()->observed, 17u);
+    EXPECT_EQ(second->lock().unwrap()->observed, 29u);
     frame.record().unwrap();
     EXPECT_TRUE(frame.record().is_err());
     frame.submit().unwrap();
@@ -661,9 +668,9 @@ TEST(VulkanRenderer, FramePendingKeepsInputsAndCompletedNativePasses) {
     EXPECT_TRUE(frame.wait(10000000000ull).is_ok());
     EXPECT_EQ(frame.state(), vk::FrameState::Completed);
     EXPECT_TRUE(frame.wait().is_ok());
-    EXPECT_EQ(first->compiled, 1u);
-    EXPECT_EQ(first->recorded, 1u);
-    EXPECT_EQ(second->recorded, 1u);
+    EXPECT_EQ(first->lock().unwrap()->compiled, 1u);
+    EXPECT_EQ(first->lock().unwrap()->recorded, 1u);
+    EXPECT_EQ(second->lock().unwrap()->recorded, 1u);
     auto       cancelled_request = request();
     auto       owner             = Arc<unsigned>::make(1);
     auto       input_lifetime    = owner.downgrade();
@@ -674,7 +681,7 @@ TEST(VulkanRenderer, FramePendingKeepsInputsAndCompletedNativePasses) {
     auto cancelled = vk::GraphFrame::begin(resources.clone(),
                                            compiled,
                                            rstd::move(cancelled_request),
-                                           resources->BeginFrame().unwrap())
+                                           begin_resource_frame(resources))
                          .unwrap();
     cancelled.advance().unwrap();
     EXPECT_TRUE(input_lifetime.upgrade());
@@ -685,23 +692,23 @@ TEST(VulkanRenderer, FramePendingKeepsInputsAndCompletedNativePasses) {
     EXPECT_TRUE(cancelled.advance().is_err());
     EXPECT_TRUE(cancelled.submit().is_err());
     auto retry = vk::GraphFrame::begin(
-                     resources.clone(), compiled, request(), resources->BeginFrame().unwrap())
+                     resources.clone(), compiled, request(), begin_resource_frame(resources))
                      .unwrap();
     retry.advance().unwrap();
     retry.record().unwrap();
     retry.cancel();
-    second->frame_fail = true;
+    second->lock().unwrap()->frame_fail = true;
     auto failed        = vk::GraphFrame::begin(
-                             resources.clone(), compiled, request(), resources->BeginFrame().unwrap())
+                             resources.clone(), compiled, request(), begin_resource_frame(resources))
                              .unwrap();
     EXPECT_EQ(failed.advance().unwrap_err().stage, vk::GraphExecutionStage::Prepare);
-    auto attempts = second->instantiated;
+    auto attempts = second->lock().unwrap()->instantiated;
     EXPECT_EQ(failed.state(), vk::FrameState::Failed);
     EXPECT_EQ(failed.error()->pass.value, 2u);
     EXPECT_EQ(renderer.statistics().execution.native_failures, 1u);
     EXPECT_TRUE(failed.receipt().cancelled());
     EXPECT_TRUE(failed.advance().is_err());
-    EXPECT_EQ(second->instantiated, attempts);
+    EXPECT_EQ(second->lock().unwrap()->instantiated, attempts);
     EXPECT_TRUE(failed.record().is_err());
     EXPECT_EQ(session.validation_errors(), 0u);
 }
@@ -931,7 +938,7 @@ TEST(VulkanRenderer, GraphicsScopePoolRotationKeepsPixelsAndFrameInputs) {
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo semaphore { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type };
     const auto& device = session.device().handle();
-    ASSERT_EQ(device.CreateSemaphore(semaphore, gate->semaphore), VK_SUCCESS);
+    ASSERT_EQ(device.CreateSemaphore(semaphore, gate.get_mut().unwrap()->semaphore), VK_SUCCESS);
     auto signal = vrento_test::timeline_signal(session);
     ASSERT_TRUE(signal);
 
@@ -1150,18 +1157,18 @@ TEST(VulkanRenderer, SubmittedFrameTimeoutRetainsOwnersUntilCompletion) {
         signal = reinterpret_cast<PFN_vkSignalSemaphore>(
             dispatch.vkGetDeviceProcAddr(*device, "vkSignalSemaphoreKHR"));
     ASSERT_TRUE(signal);
-    auto resources = Arc<vrento::resource_registry::RenderResourceSystem>::make();
-    ASSERT_TRUE(resources->Initialize(session));
+    auto resources = Arc<Mutex<vrento::resource_registry::RenderResourceSystem>>::make();
+    ASSERT_TRUE(resources->lock().unwrap()->Initialize(session));
     auto                      gate = Arc<OutputGate>::make(session);
     VkSemaphoreTypeCreateInfo type { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type };
-    ASSERT_EQ(session.device().handle().CreateSemaphore(info, gate->semaphore), VK_SUCCESS);
+    ASSERT_EQ(session.device().handle().CreateSemaphore(info, gate.get_mut().unwrap()->semaphore), VK_SUCCESS);
     vk::Renderer          renderer(session);
     fg::FrameGraphBuilder builder(75);
     renderer.compile(rstd::move(builder).finish().unwrap(), {}).unwrap();
-    auto work = resources->BeginFrame().unwrap();
-    resources->TextureContext()
+    auto work = begin_resource_frame(resources);
+    resources->lock().unwrap()->TextureContext()
         .AttachWait(
             work,
             vk::NativeSemaphoreWait { .device    = *session.device().handle(),
@@ -1247,11 +1254,11 @@ TEST(VulkanRenderer, GraphicsDrawRebindsAndRecompilesRecipeWithDeviceCache) {
     auto created       = vk::DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
     auto session   = created.unwrap();
-    auto resources = Arc<registry::RenderResourceSystem>::make();
-    ASSERT_TRUE(resources->Initialize(session));
-    auto transaction = resources->BeginPreparePlan({ .generation = u64(1) }, {}).unwrap();
-    resources->ContinuePreparePlan(transaction).unwrap();
-    resources->CommitPreparePlan(transaction).unwrap();
+    auto resources = Arc<Mutex<registry::RenderResourceSystem>>::make();
+    ASSERT_TRUE(resources->lock().unwrap()->Initialize(session));
+    auto transaction = resources->lock().unwrap()->BeginPreparePlan({ .generation = u64(1) }, {}).unwrap();
+    resources->lock().unwrap()->ContinuePreparePlan(transaction).unwrap();
+    resources->lock().unwrap()->CommitPreparePlan(transaction).unwrap();
     auto         queue = vk::TextureContext::create(session).unwrap();
     vk::Renderer renderer(session);
     vk::register_graphics_factories(renderer).unwrap();
@@ -1346,7 +1353,7 @@ TEST(VulkanRenderer, GraphicsDrawRebindsAndRecompilesRecipeWithDeviceCache) {
     EXPECT_EQ(session.graphics_resources().pipelines.stats().creations, creations + u64(1));
     compile(desc.clone());
     EXPECT_EQ(session.graphics_resources().pipelines.stats().creations, creations + u64(1));
-    EXPECT_TRUE(prepared->pipeline({ u64(1), u64(1) }).unwrap()->cache_hit);
+    EXPECT_TRUE(prepared->pipeline({ u64(1), u64(1) }).unwrap().cache_hit);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 
@@ -1356,17 +1363,17 @@ TEST(VulkanRenderer, TextureRegionSurvivesPendingFailureAndCancellationWithoutCo
     auto created       = vk::DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
     auto session   = created.unwrap();
-    auto resources = Arc<registry::RenderResourceSystem>::make();
-    ASSERT_TRUE(resources->Initialize(session));
+    auto resources = Arc<Mutex<registry::RenderResourceSystem>>::make();
+    ASSERT_TRUE(resources->lock().unwrap()->Initialize(session));
     registry::RegistryTextureContext    textures(vk::TextureContext::create(session).unwrap());
     vrento::resource::TextureDefinition definition;
     definition.width = definition.height = i32(2);
     definition.usage                     = vrento::resource::TextureUsage::TransferDestination |
                                            vrento::resource::TextureUsage::Sampled;
     auto allocation      = textures.AllocateTexture(definition, false).unwrap().allocation;
-    auto state           = Arc<State>::make();
-    state->pending       = 0;
-    state->frame_pending = 1;
+    auto state           = Arc<Mutex<State>>::make();
+    state->lock().unwrap()->pending       = 0;
+    state->lock().unwrap()->frame_pending = 1;
     vk::Renderer renderer(session);
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
@@ -1397,7 +1404,7 @@ TEST(VulkanRenderer, TextureRegionSurvivesPendingFailureAndCancellationWithoutCo
                                      { .bindings = compiled.make_bindings(),
                                        .scopes   = Box<dyn<vk::GraphicsScopeBackend>>::make(
                                            vk::GraphicsScopeCache {}) },
-                                     resources->BeginFrame().unwrap(),
+                                     begin_resource_frame(resources),
                                      rstd::move(regions))
             .unwrap();
     };
@@ -1408,7 +1415,7 @@ TEST(VulkanRenderer, TextureRegionSurvivesPendingFailureAndCancellationWithoutCo
               registry::ImageReadiness::Recorded);
     pending.cancel();
     EXPECT_EQ(update.Readiness().unwrap(), registry::ImageReadiness::Pending);
-    state->frame_fail = true;
+    state->lock().unwrap()->frame_fail = true;
     auto failed       = begin(update);
     EXPECT_EQ(failed.advance().unwrap_err().pass.value, 1u);
     ASSERT_TRUE(failed.error());
@@ -1419,7 +1426,7 @@ TEST(VulkanRenderer, TextureRegionSurvivesPendingFailureAndCancellationWithoutCo
     EXPECT_EQ(repeated.cause.as_Reason().value, vk::GraphFailure::InvalidState);
     EXPECT_EQ(failed.error()->pass.value, 1u);
     EXPECT_EQ(update.Readiness().unwrap(), registry::ImageReadiness::Pending);
-    state->frame_fail = false;
+    state->lock().unwrap()->frame_fail = false;
     auto retry        = begin(update);
     retry.advance().unwrap();
     retry.record().unwrap();
@@ -1635,9 +1642,9 @@ TEST(VulkanRenderer, IndexedFramesResolveSparseReorderedPasses) {
     vk::Renderer renderer(created.unwrap());
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
-    auto first     = Arc<State>::make();
-    auto second    = Arc<State>::make();
-    first->pending = second->pending = 0;
+    auto first     = Arc<Mutex<State>>::make();
+    auto second    = Arc<Mutex<State>>::make();
+    first->lock().unwrap()->pending = second->lock().unwrap()->pending = 0;
     fg::PassId            large { 9000000000000ULL }, small { 17 };
     fg::FrameGraphBuilder builder(801);
     builder.add_pass(large).unwrap();
@@ -1668,21 +1675,21 @@ TEST(VulkanRenderer, IndexedFramesResolveSparseReorderedPasses) {
         compiled.prepare_frame(compiled.make_bindings(), inputs.as_slice(), scopes()).is_err());
     renderer.clear();
     frame.advance().unwrap();
-    EXPECT_EQ(first->observed, 31u);
-    EXPECT_EQ(second->observed, 47u);
-    EXPECT_EQ(first->instantiated, 1u);
-    EXPECT_EQ(second->instantiated, 1u);
+    EXPECT_EQ(first->lock().unwrap()->observed, 31u);
+    EXPECT_EQ(second->lock().unwrap()->observed, 47u);
+    EXPECT_EQ(first->lock().unwrap()->instantiated, 1u);
+    EXPECT_EQ(second->lock().unwrap()->instantiated, 1u);
     auto defaults = compiled.prepare_frame(compiled.make_bindings(), {}, scopes()).unwrap();
     defaults.advance().unwrap();
-    EXPECT_EQ(first->observed, 0u);
-    EXPECT_EQ(second->observed, 0u);
+    EXPECT_EQ(first->lock().unwrap()->observed, 0u);
+    EXPECT_EQ(second->lock().unwrap()->observed, 0u);
 }
 TEST(VulkanRenderer, FrameBindingRejectsAnotherCompilationSharingTheSameNativePass) {
     auto created = vk::DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
     auto         session = created.unwrap();
     vk::Renderer first(session), second(session);
-    auto         state   = Arc<State>::make();
+    auto         state   = Arc<Mutex<State>>::make();
     auto         native  = Arc<dyn<vk::VulkanPass>>::make(Native { state.clone() });
     auto         factory = Arc<dyn<vk::PassFactory>>::make(
         vk::TypedPassFactory<Configuration, SharedCompiler> { { native.clone() } });
@@ -1715,7 +1722,7 @@ TEST(VulkanRenderer, FrameBindingRejectsAnotherCompilationSharingTheSameNativePa
     auto accepted =
         reused.prepare_frame(original.make_bindings(), inputs.as_slice(), scopes()).unwrap();
     accepted.advance().unwrap();
-    EXPECT_EQ(state->observed, 19u);
+    EXPECT_EQ(state->lock().unwrap()->observed, 19u);
     auto a     = first.compile_pass(prototype.clone()).unwrap().take_ready();
     auto b     = second.compile_pass(prototype.clone()).unwrap().take_ready();
     auto queue = vk::TextureContext::create(session).unwrap();
@@ -1733,9 +1740,9 @@ TEST(VulkanRenderer, IndexedPendingFramesKeepSeparateInputs) {
     vk::Renderer renderer(created.unwrap());
     renderer.bind(Arc<dyn<vk::PassFactory>>::make(vk::TypedPassFactory<Configuration, Compiler> {}))
         .unwrap();
-    auto state           = Arc<State>::make();
-    state->pending       = 0;
-    state->frame_pending = 1;
+    auto state           = Arc<Mutex<State>>::make();
+    state->lock().unwrap()->pending       = 0;
+    state->lock().unwrap()->frame_pending = 1;
     fg::FrameGraphBuilder builder(803);
     builder.add_pass({ 33 }).unwrap();
     Vec<vk::PassInput> descriptions;
@@ -1757,11 +1764,11 @@ TEST(VulkanRenderer, IndexedPendingFramesKeepSeparateInputs) {
     renderer.clear();
     EXPECT_EQ(first.advance().unwrap(), vk::FrameProgress::Pending);
     second.advance().unwrap();
-    EXPECT_EQ(state->observed, 22u);
+    EXPECT_EQ(state->lock().unwrap()->observed, 22u);
     first.advance().unwrap();
-    EXPECT_EQ(state->observed, 11u);
+    EXPECT_EQ(state->lock().unwrap()->observed, 11u);
     EXPECT_TRUE(first.ready());
     EXPECT_TRUE(second.ready());
-    EXPECT_EQ(state->instantiated, 3u);
+    EXPECT_EQ(state->lock().unwrap()->instantiated, 3u);
 }
 } // namespace vrento_test::renderer

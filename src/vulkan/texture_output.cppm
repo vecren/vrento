@@ -125,10 +125,10 @@ inline auto declare_graphics_surface_output(fg::FrameGraphBuilder& graph, PassId
 }
 class TextureOutput {
     struct Prepared {
-        Arc<resource_registry::RenderResourceSystem> resources;
+        Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources;
         resource::DescriptorBindingHandle            descriptor;
-        ~Prepared() { resources->RemovePreparedDescriptor(descriptor); }
-        Prepared(Arc<resource_registry::RenderResourceSystem> owner,
+        ~Prepared() { resources->lock().unwrap()->RemovePreparedDescriptor(descriptor); }
+        Prepared(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> owner,
                  resource::DescriptorBindingHandle            binding)
             : resources(rstd::move(owner)), descriptor(binding) {}
     };
@@ -136,7 +136,7 @@ class TextureOutput {
     VkFormat                                             format_ { VK_FORMAT_UNDEFINED };
     Option<resource::PipelineUseHandle>                  pipeline_;
     Option<resource::RenderPassUseHandle>                render_pass_;
-    Option<Arc<resource_registry::RenderResourceSystem>> resources_;
+    Option<Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>>> resources_;
     Option<Arc<Prepared>>                                prepared_;
 
 public:
@@ -157,7 +157,7 @@ public:
     auto pipeline() const -> Option<resource::PipelineUseHandle> { return pipeline_; }
     auto render_pass() const -> Option<resource::RenderPassUseHandle> { return render_pass_; }
     auto descriptor() const -> Option<resource::DescriptorBindingHandle> {
-        return prepared_ ? Some((*prepared_)->descriptor)
+        return prepared_ ? Some(resource::DescriptorBindingHandle((*prepared_)->descriptor))
                          : None<resource::DescriptorBindingHandle>();
     }
     auto graphics() const -> bool { return format_ != VK_FORMAT_UNDEFINED; }
@@ -165,7 +165,7 @@ public:
         prepared_  = None();
         resources_ = None();
     }
-    auto prepare(Arc<resource_registry::RenderResourceSystem> resources,
+    auto prepare(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
                  const PipelineLayoutAssignments&             layouts)
         -> Result<empty, resource::ResourceError> {
         auto missing = [] {
@@ -173,26 +173,27 @@ public:
                 resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
                                           .message = "texture output resources unavailable"_Str });
         };
-        if (! source_ || ! resources->Prepared().Resolve(*source_)) return missing();
+        if (! source_) return missing();
         if (! graphics()) {
+            if (! resources->lock().unwrap()->Prepared().Resolve(*source_)) return missing();
             resources_ = Some(rstd::move(resources));
             return Ok(empty {});
         }
         if (! pipeline_ || ! render_pass_) return missing();
         auto layout = layouts.Resolve(*pipeline_);
         if (! layout) return missing();
-        auto source = resources->Prepared().Resolve(*source_).unwrap();
-        Vec<resource_registry::DescriptorImageBinding> images;
-        images.push({ .binding = 1,
-                      .image   = source->image.getActive(),
-                      .layout  = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
-        auto descriptor =
-            resources->PrepareDescriptor(resources->TextureContext().session().device(),
-                                         *layout,
-                                         u32(1),
-                                         images.as_slice(),
-                                         {},
-                                         resource_registry::DescriptorBindingReuse::Exclusive);
+        auto descriptor = [&]() -> Result<resource::DescriptorBindingHandle, resource::ResourceError> {
+            auto owner = resources->lock().unwrap();
+            auto source = owner->Prepared().Resolve(*source_);
+            if (! source) return missing();
+            Vec<resource_registry::DescriptorImageBinding> images;
+            images.push({ .binding = 1,
+                          .image   = (*source)->image.getActive(),
+                          .layout  = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+            return owner->PrepareDescriptor(owner->TextureContext().session().device(),
+                                            *layout, u32(1), images.as_slice(), {},
+                                            resource_registry::DescriptorBindingReuse::Exclusive);
+        }();
         if (descriptor.is_err()) return Err(descriptor.unwrap_err());
         resources_ = Some(resources.clone());
         prepared_  = Some(Arc<Prepared>::make(rstd::move(resources), descriptor.unwrap()));
@@ -208,10 +209,11 @@ public:
         if (! source_ ||
             (graphics() && (! prepared_ || lease.format != format_ || ! lease.image.view)))
             return invalid();
-        if (! resources_ ||
-            target.session().epoch() != (*resources_)->TextureContext().session().epoch())
+        if (! resources_) return invalid();
+        auto owner = (*resources_)->lock().unwrap();
+        auto& resources = *owner;
+        if (target.session().epoch() != resources.TextureContext().session().epoch())
             return invalid();
-        auto& resources = **resources_;
         scopes->collect();
         GraphFrameRequest request {
             .bindings = compiled.make_bindings(),

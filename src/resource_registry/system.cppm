@@ -33,9 +33,9 @@ public:
           frame_(rstd::move(frame)),
           recording_(recording),
           updates_(rstd::move(updates)),
-          buffer_writes_(frame_->recorded_buffers.Snapshot()) {}
+          buffer_writes_(frame_->uploads.lock().unwrap()->recorded_buffers.Snapshot()) {}
     auto BufferWrites() const -> Vec<vulkan::BufferUploadWrite> {
-        return frame_->recorded_buffers.Writes();
+        return frame_->uploads.lock().unwrap()->recorded_buffers.Writes();
     }
     auto BufferBinding(const vulkan::BufferAllocation& allocation) const
         -> rstd::sync::Arc<dyn<vulkan::GraphBinding>> {
@@ -52,7 +52,7 @@ public:
         return writes;
     }
     auto Add(PreparedTextureUpdate update) -> Result<empty, texture::Error> {
-        if (frame_->uploads_recorded) return Err(texture::Error { texture::ErrorKind::Invalid });
+        if (frame_->uploads.lock().unwrap()->recorded) return Err(texture::Error { texture::ErrorKind::Invalid });
         updates_.push(rstd::move(update));
         return Ok(empty {});
     }
@@ -61,13 +61,14 @@ public:
         if (recording.is_err())
             return Err(
                 resource::ResourceError::texture(recording.unwrap_err(), "record uploads"_Str));
-        if (recording.unwrap()->identity != recording_ || frame_->uploads_recorded)
+        auto uploads = frame_->uploads.lock().unwrap();
+        if (recording.unwrap()->identity != recording_ || uploads->recorded)
             return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Invalid,
                                                  .message = "wrong or recorded upload batch"_Str });
         vvk::CommandBuffer command(recording.unwrap()->command,
                                    session_.device().handle().Dispatch());
         auto               buffers =
-            frame_->buffer_owner->manager.TryRecordUploads(command, frame_->recorded_buffers);
+            frame_->buffer_owner->manager.lock().unwrap()->TryRecordUploads(command, uploads->recorded_buffers);
         if (buffers.is_err()) return Err(resource::ResourceError::backend(buffers.unwrap_err()));
         for (const auto& update : updates_) {
             auto result = update.Record(work, session_);
@@ -75,7 +76,7 @@ public:
                 return Err(resource::ResourceError::texture(result.unwrap_err(),
                                                             "record texture update"_Str));
         }
-        frame_->uploads_recorded = true;
+        uploads->recorded = true;
         // Staging owns recorded bytes; keep only access descriptions with the frame.
         for (auto& update : updates_)
             for (auto& upload : update.uploads) upload.bytes = {};
@@ -93,6 +94,12 @@ struct PipelinePreparation {
     bool                                   render_pass_cache_hit { false };
     u64                                    render_pass_cache_observed_count { 0 };
     rstd::sync::Arc<PipelineResourceEntry> physical;
+
+    auto clone() const -> PipelinePreparation {
+        return { resource, render_pass, cache_key, render_pass_key.clone(), cache_hit,
+                 cache_observed_count, render_pass_cache_hit, render_pass_cache_observed_count,
+                 physical.clone() };
+    }
 };
 
 struct FramebufferPreparation {
@@ -235,10 +242,11 @@ class RenderResourceSystem {
 public:
     auto Statistics() const -> ResourceStatistics {
         if (! Ready()) return {};
+        auto manager = m_registries.BufferManager();
         return { m_registries.Buffers().Allocations(),
-                 m_registries.BufferManager().statistics(),
+                 manager->statistics(),
                  m_registries.Textures().Statistics(),
-                 m_registries.BufferManager().uploadCacheStatistics() };
+                 manager->uploadCacheStatistics() };
     }
     ~RenderResourceSystem() {
         m_prepare_session = None();
@@ -383,7 +391,8 @@ public:
             return Err(rstd::move(error));
         }
         auto image_backend  = dyn<TexturePrepareBackend>::from_ref(m_registries.Textures());
-        auto buffer_backend = dyn<vulkan::BufferBackend>::from_ref(m_registries.BufferManager());
+        auto manager = m_registries.BufferBackend();
+        auto buffer_backend = dyn<vulkan::BufferBackend>::from_ref(manager);
         ResourcePrepareService service(m_registries.TextureEntries(),
                                        Some(image_backend.as_mut_ref()),
                                        m_registries.Buffers(),
@@ -421,7 +430,8 @@ public:
             return Err(rstd::move(error));
         }
         auto image_backend  = dyn<TexturePrepareBackend>::from_ref(m_registries.Textures());
-        auto buffer_backend = dyn<vulkan::BufferBackend>::from_ref(m_registries.BufferManager());
+        auto manager = m_registries.BufferBackend();
+        auto buffer_backend = dyn<vulkan::BufferBackend>::from_ref(manager);
         ResourcePrepareService service(m_registries.TextureEntries(),
                                        Some(image_backend.as_mut_ref()),
                                        m_registries.Buffers(),
@@ -813,7 +823,7 @@ public:
     }
 
     bool HasPendingUploads() const {
-        return m_registries.BufferManager().HasPendingUploads() ||
+        return m_registries.BufferManager()->HasPendingUploads() ||
                m_registries.Textures().HasPendingUploads();
     }
 
@@ -825,7 +835,7 @@ public:
             if (! (*m_frame)->receipt.cancelled() && ! (*m_frame)->receipt.submitted())
                 return Err(texture::Error { texture::ErrorKind::Busy });
             if ((*m_frame)->receipt.cancelled())
-                (*m_frame)->recorded_buffers = vulkan::RecordedBufferUploads {};
+                (*m_frame)->uploads.lock().unwrap()->recorded_buffers = vulkan::RecordedBufferUploads {};
             m_frame = None();
             m_registries.Textures().CancelRecording();
         }
@@ -843,7 +853,7 @@ public:
 
     auto PreparePendingUploads(texture::Submission& work)
         -> Result<PreparedResourceUploads, resource::ResourceError> {
-        if (! m_frame || (*m_frame)->uploads_prepared || ! (*m_frame)->receipt.same(work.receipt()))
+        if (! m_frame || (*m_frame)->uploads.lock().unwrap()->prepared || ! (*m_frame)->receipt.same(work.receipt()))
             return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Invalid,
                                                  .message = "wrong or prepared upload batch"_Str });
         auto recording = vulkan::texture_recording(work, TextureContext().session());
@@ -855,10 +865,12 @@ public:
         if (updates.is_err())
             return Err(resource::ResourceError::texture(updates.unwrap_err(),
                                                         "prepare texture updates"_Str));
-        auto buffers =
-            m_registries.BufferManager().TryPreparePendingUploads((*m_frame)->recorded_buffers);
-        if (buffers.is_err()) return Err(resource::ResourceError::backend(buffers.unwrap_err()));
-        (*m_frame)->uploads_prepared = true;
+        {
+            auto uploads = (*m_frame)->uploads.lock().unwrap();
+            auto buffers = m_registries.BufferManager()->TryPreparePendingUploads(uploads->recorded_buffers);
+            if (buffers.is_err()) return Err(resource::ResourceError::backend(buffers.unwrap_err()));
+            uploads->prepared = true;
+        }
         return Ok(PreparedResourceUploads(TextureContext().session(),
                                           m_frame->clone(),
                                           recording.unwrap()->identity,
@@ -873,20 +885,21 @@ public:
         if (m_frame.is_none() || ! (*m_frame)->receipt.same(work.receipt()))
             return Err(texture::Error { texture::ErrorKind::Invalid });
         auto frame = m_frame->clone();
-        if (! frame->uploads_recorded && (frame->uploads_prepared || HasPendingUploads()))
+        auto uploads = frame->uploads.lock().unwrap();
+        if (! uploads->recorded && (uploads->prepared || HasPendingUploads()))
             return Err(texture::Error { texture::ErrorKind::Invalid });
-        if (frame->recorded_buffers.Valid()) {
-            auto committed = m_registries.BufferManager().CommitRecordedUploads(
-                rstd::move(frame->recorded_buffers));
+        if (uploads->recorded_buffers.Valid()) {
+            auto committed = m_registries.BufferManager()->CommitRecordedUploads(
+                rstd::move(uploads->recorded_buffers));
             if (committed.is_none()) return Err(texture::Error { texture::ErrorKind::Backend });
-            frame->buffer_uploads = Some(rstd::move(*committed));
+            uploads->buffer_uploads = Some(rstd::move(*committed));
         }
         auto submitted = TextureContext().Submit(rstd::move(work));
         if (submitted.is_err()) {
             if (frame->receipt.cancelled()) {
-                auto buffers = frame->buffer_uploads.take();
+                auto buffers = uploads->buffer_uploads.take();
                 if (buffers.is_some() &&
-                    ! m_registries.BufferManager().RestoreUploads(rstd::move(*buffers)))
+                    ! m_registries.BufferManager()->RestoreUploads(rstd::move(*buffers)))
                     return Err(texture::Error { texture::ErrorKind::Backend });
                 m_registries.Textures().CancelRecording();
                 m_frame = None();
@@ -896,11 +909,11 @@ public:
         auto token = rstd::move(submitted).unwrap_unchecked();
         if (! frame->receipt.submitted())
             return Err(texture::Error { texture::ErrorKind::Backend });
-        if (frame->uploads_recorded &&
+        if (uploads->recorded &&
             ! m_registries.Textures().ConfirmSubmitted(frame->receipt, token))
             return Err(texture::Error { texture::ErrorKind::Backend });
-        if (frame->buffer_uploads.is_some())
-            m_registries.Buffers().MarkUploadsSubmitted(frame->buffer_uploads->Tickets(), None());
+        if (uploads->buffer_uploads.is_some())
+            m_registries.Buffers().MarkUploadsSubmitted(uploads->buffer_uploads->Tickets(), None());
         m_registries.TextureEntries().PublishSubmitted();
         m_frame = None();
         return Ok(rstd::move(token));
@@ -961,7 +974,8 @@ public:
                 .message = rstd::format("prepared buffer use {} is unavailable", use.index),
             });
         }
-        auto backend = dyn<vulkan::BufferBackend>::from_ref(m_registries.BufferManager());
+        auto manager = m_registries.BufferBackend();
+        auto backend = dyn<vulkan::BufferBackend>::from_ref(manager);
         return m_registries.Buffers().Update(
             (**prepared).buffer.resource, content, backend.as_mut_ref());
     }
@@ -1003,10 +1017,10 @@ public:
         if (m_registries.Memory().ShouldEvictTransient()) {
             m_registries.TextureEntries().EvictUnused();
             m_registries.Buffers().EvictUnused();
-            m_registries.BufferManager().Trim();
+            m_registries.BufferManager()->Trim();
         }
         const bool cached =
-            m_registries.BufferManager().CollectUploadCache(m_registries.Memory().upload_cache);
+            m_registries.BufferManager()->CollectUploadCache(m_registries.Memory().upload_cache);
         return cached || TextureContext().hasPendingSubmissions();
     }
 

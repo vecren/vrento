@@ -392,16 +392,20 @@ TEST(Foundation, Resources) {
     rstd_assert(ToVkType(CompareOp::GreaterEqual) == VK_COMPARE_OP_GREATER_OR_EQUAL);
 
     int released = 0;
-    {
+    auto make_image = [&] {
         auto image = rstd::sync::Arc<Image>::make();
-        rstd_assert(image->header.kind == ImageKind::Pixels);
-        image->slots.push(Image::Slot {});
-        image->slots[usize()].mipmaps.push(ImageData {});
-        image->slots[usize()].mipmaps[usize()].data =
-            ImageDataPtr(new rstd::uint8_t[4], [&released](rstd::uint8_t* data) {
+        Image::Slot slot;
+        slot.mipmaps.push(ImageData {
+            .data = ImageDataPtr(new rstd::uint8_t[4], [&released](rstd::uint8_t* data) {
                 delete[] data;
                 ++released;
-            });
+            }) });
+        image.get_mut().unwrap()->slots.push(rstd::move(slot));
+        return image;
+    };
+    {
+        auto image = make_image();
+        rstd_assert(image->header.kind == ImageKind::Pixels);
         {
             auto retained = image.clone();
             image         = rstd::sync::Arc<Image>::make();
@@ -414,15 +418,7 @@ TEST(Foundation, Resources) {
     {
         Option<rstd::sync::Arc<dyn<resource::TextureLoader>>> loader;
         {
-            auto image = rstd::sync::Arc<Image>::make();
-            image->slots.push(Image::Slot {});
-            image->slots[usize()].mipmaps.push(ImageData {});
-            image->slots[usize()].mipmaps[usize()].data =
-                ImageDataPtr(new rstd::uint8_t[4], [&released](rstd::uint8_t* data) {
-                    delete[] data;
-                    ++released;
-                });
-            FakeTextureProvider provider { rstd::move(image) };
+            FakeTextureProvider provider { make_image() };
             auto                view = dyn<resource::TextureContentProvider>::from_ref(provider);
             resource::TextureRequest request { .name = String::make("pixels"_str) };
             rstd_assert(view->ResolveTextureContent(request).unwrap().revision == u64(1));

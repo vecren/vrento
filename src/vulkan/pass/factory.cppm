@@ -14,18 +14,27 @@ struct PassCompileContext {
 
 template<typename T, typename Backend>
 struct TypedPassFactory {
-    Backend backend;
+private:
+    rstd::sync::Mutex<Backend> backend_;
+
+public:
+    TypedPassFactory() = default;
+    explicit TypedPassFactory(Backend backend): backend_(rstd::move(backend)) {}
+    TypedPassFactory(TypedPassFactory&& other)
+        : backend_(rstd::move(*other.backend_.lock().unwrap())) {}
+
     auto    Type() const -> rstd::any::TypeId { return rstd::any::TypeId::of<T>(); }
     auto    PassType() const -> rstd::any::TypeId {
         return rstd::any::TypeId::of<typename Backend::Pass>();
     }
     auto Compile(const PassInput& desc, const PassExecutionInfo& pass,
-                 const PassCompileContext& context)
+                 const PassCompileContext& context) const
         -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
         auto value = desc.get<T>();
         if (! value)
             return Err(GraphExecutionError { GraphExecutionStage::Schema, desc.execution().id });
-        return backend.Compile(**value, pass, context);
+        auto backend = backend_.lock().unwrap();
+        return backend->Compile(**value, pass, context);
     }
 };
 
@@ -38,7 +47,7 @@ struct PassFactory {
         auto Type() const -> rstd::any::TypeId { return rstd::trait_call<0>(this); }
         auto PassType() const -> rstd::any::TypeId { return rstd::trait_call<2>(this); }
         auto Compile(const PassInput& desc, const PassExecutionInfo& pass,
-                     const PassCompileContext& context)
+                     const PassCompileContext& context) const
             -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
             return rstd::trait_call<1>(this, desc, pass, context);
         }
@@ -57,7 +66,7 @@ struct Impl<vrento::vulkan::PassFactory, vrento::vulkan::TypedPassFactory<T, Bac
     auto PassType() const -> any::TypeId { return this->self().PassType(); }
     auto Compile(const vrento::vulkan::PassInput&          desc,
                  const vrento::vulkan::PassExecutionInfo&  pass,
-                 const vrento::vulkan::PassCompileContext& context)
+                 const vrento::vulkan::PassCompileContext& context) const
         -> Result<vrento::vulkan::Preparation<sync::Arc<dyn<vrento::vulkan::VulkanPass>>>,
                   vrento::vulkan::GraphExecutionError> {
         return this->self().Compile(desc, pass, context);

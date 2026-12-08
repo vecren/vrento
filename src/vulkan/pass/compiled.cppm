@@ -218,7 +218,7 @@ struct RetainedNativePass {
         return result;
     }
 };
-inline auto prepare_native(ExecutionCounters& counters, PassId id,
+inline auto prepare_native(const ExecutionCounters& counters, PassId id,
                            const Arc<dyn<VulkanPass>>& selected, const GraphPrepareContext& context,
                            detail::GraphProbe* probe)
     -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
@@ -359,8 +359,11 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
     if (started.is_err()) return Err(started.unwrap_err());
     auto pack                   = detail::GraphProbe::span(probe, detail::GraphWork::PackFrame);
     auto program                = started.unwrap();
-    program.data_->native_owner = Some(Arc<dyn<rstd::any::Any>>::make(data_.clone()));
-    program.data_->counters     = Some(data_->execution.clone());
+    {
+        auto state = program.data_.get_mut().unwrap();
+        state->native_owner = Some(Arc<dyn<rstd::any::Any>>::make(data_.clone()));
+        state->counters     = Some(data_->execution.clone());
+    }
     return Ok(GraphPreparation(
         rstd::move(program),
         NativeFrameBackend { data_.clone(), rstd::move(slots), rstd::move(scopes) }));

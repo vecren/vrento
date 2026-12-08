@@ -22,15 +22,21 @@ struct BufferPhysical {
     vulkan::BufferAllocation buffer;
     u64                      generation { 1 };
     u64                      definition_generation { 1 };
-    u64                      source_generation { 0 };
-    u64                      source_identity {};
-    u64                      submitted_generation { 0 };
-    resource::ReadyToken     ready;
+    struct ContentState {
+        u64 source_generation {}, source_identity {}, submitted_generation {};
+        resource::ReadyToken ready;
+    };
 
     BufferPhysical(vulkan::BufferAllocation value, u64 physical_generation, u64 definition_version)
         : buffer(rstd::move(value)),
           generation(physical_generation),
           definition_generation(definition_version) {}
+
+    auto content_state() const -> ContentState { return *content_.lock().unwrap(); }
+
+private:
+    friend class BufferRegistry;
+    rstd::sync::Mutex<ContentState> content_;
 };
 
 struct PendingBufferUpload {
@@ -99,14 +105,17 @@ public:
         auto       existing = m_resources.get(handle);
         const bool reuse    = existing.is_some() &&
                               (**existing)->definition_generation == (**entry).definition_version;
-        if (reuse && (request.lifetime == resource::BufferLifetimeClass::Dynamic ||
-                      ((**existing)->source_generation == request.content_version &&
-                       (**existing)->source_identity == request.content_identity))) {
-            return Ok(PreparedBuffer {
-                .resource   = handle,
-                .physical   = (**existing).clone(),
-                .definition = definition.clone(),
-            });
+        if (reuse) {
+            const auto state = (**existing)->content_state();
+            if (request.lifetime == resource::BufferLifetimeClass::Dynamic ||
+                (state.source_generation == request.content_version &&
+                 state.source_identity == request.content_identity)) {
+                return Ok(PreparedBuffer {
+                    .resource   = handle,
+                    .physical   = (**existing).clone(),
+                    .definition = definition.clone(),
+                });
+            }
         }
 
         if (! content)
@@ -187,13 +196,14 @@ public:
                 .message = rstd::format("buffer is unavailable"),
             });
         }
-        auto source_generation = (**physical)->source_generation + u64(1);
+        const auto state = (**physical)->content_state();
+        auto source_generation = state.source_generation + u64(1);
         if (source_generation == u64()) source_generation = u64(1);
         auto queued = QueueWrite((**physical).clone(),
                                  content,
                                  source_generation,
                                  backend,
-                                 (**physical)->source_identity);
+                                 state.source_identity);
         if (queued.is_err()) return queued;
         ++(**entry).content_version;
         if ((**entry).content_version == u64()) (**entry).content_version = u64(1);
@@ -205,8 +215,9 @@ public:
         for (const auto& ticket : tickets) {
             auto pending = m_pending_uploads.remove(ticket.value);
             if (pending.is_none()) continue;
-            pending->physical->submitted_generation = pending->source_generation;
-            if (ready.is_some()) pending->physical->ready = *ready;
+            auto state = pending->physical->content_.lock().unwrap();
+            state->submitted_generation = pending->source_generation;
+            if (ready.is_some()) state->ready = *ready;
         }
     }
 
@@ -236,11 +247,10 @@ private:
     auto QueueWrite(Arc<BufferPhysical> physical, slice<u8> content, u64 source_generation,
                     mut_ref<dyn<vulkan::BufferBackend>> backend, u64 source_identity,
                     bool zeroed = false) -> Result<empty, resource::ResourceError> {
-        if (physical->source_generation == source_generation &&
-            physical->source_identity == source_identity)
+        const auto state = physical->content_state();
+        if (state.source_generation == source_generation && state.source_identity == source_identity)
             return Ok(empty {});
-        auto allocation =
-            mut_ref<vulkan::BufferAllocation>::from_raw_parts(rstd::addressof(physical->buffer));
+        auto allocation = ref<vulkan::BufferAllocation>::from_raw_parts(rstd::addressof(physical->buffer));
         auto ticket = zeroed ? backend->QueueBufferZero(allocation)
                              : backend->QueueBufferWrite(allocation, content);
         if (ticket.is_err()) {
@@ -252,8 +262,9 @@ private:
                 .source  = Some(resource::ResourceErrorSource::Backend(ticket.unwrap_err())),
             });
         }
-        physical->source_generation = source_generation;
-        physical->source_identity   = source_identity;
+        auto published = physical->content_.lock().unwrap();
+        published->source_generation = source_generation;
+        published->source_identity   = source_identity;
         if (ticket->Valid()) {
             (void)m_pending_uploads.insert(ticket->value,
                                            PendingBufferUpload {
@@ -261,7 +272,7 @@ private:
                                                .source_generation = source_generation,
                                            });
         } else {
-            physical->submitted_generation = source_generation;
+            published->submitted_generation = source_generation;
         }
         return Ok(empty {});
     }

@@ -29,7 +29,7 @@ enum class FrameState
     Uncertain
 };
 class GraphFrame {
-    Arc<resource_registry::RenderResourceSystem> resources_;
+    Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources_;
     Option<GraphPreparation>                     preparation_;
     Option<texture::Submission>                  work_;
     texture::SubmissionReceipt                   receipt_;
@@ -37,7 +37,7 @@ class GraphFrame {
     Option<GraphExecutionErrorSnapshot>          error_;
     Option<texture::SubmissionToken>             completion_;
 
-    GraphFrame(Arc<resource_registry::RenderResourceSystem> resources, GraphPreparation preparation,
+    GraphFrame(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources, GraphPreparation preparation,
                texture::Submission work)
         : resources_(rstd::move(resources)),
           preparation_(Some(rstd::move(preparation))),
@@ -55,21 +55,22 @@ class GraphFrame {
 public:
     GraphFrame(const GraphFrame&) = delete;
     GraphFrame(GraphFrame&&)      = default;
-    static auto begin(Arc<resource_registry::RenderResourceSystem> resources, CompiledGraph graph,
+    static auto begin(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources, CompiledGraph graph,
                       GraphFrameRequest request, texture::Submission work,
                       Vec<resource_registry::PreparedTextureUpdate> regions = {})
         -> Result<GraphFrame, GraphExecutionError> {
         if (! request.bindings.matches(graph.description().binding_layout()))
             return Err(GraphExecutionError { GraphExecutionStage::Binding });
-        auto uploaded = resources->PreparePendingUploads(work);
+        auto uploaded = resources->lock().unwrap()->PreparePendingUploads(work);
         if (uploaded.is_err()) {
             GraphExecutionError error { GraphExecutionStage::Prepare };
             error.cause = vrento::vulkan::GraphExecutionCause::Resource(uploaded.unwrap_err());
             return Err(rstd::move(error));
         }
-        auto batch = Arc<resource_registry::PreparedResourceUploads>::make(uploaded.unwrap());
+        auto batch = Arc<rstd::sync::Mutex<resource_registry::PreparedResourceUploads>>::make(uploaded.unwrap());
+        auto uploads = batch->lock().unwrap();
         for (auto& region : regions) {
-            auto added = batch->Add(rstd::move(region));
+            auto added = uploads->Add(rstd::move(region));
             if (added.is_err())
                 return Err(GraphExecutionError {
                     GraphExecutionStage::Prepare,
@@ -78,14 +79,14 @@ public:
                     vrento::vulkan::GraphExecutionCause::Texture(added.unwrap_err()) });
         }
         work.retain(batch.clone());
-        auto recorded = batch->Record(work);
+        auto recorded = uploads->Record(work);
         if (recorded.is_err()) {
             GraphExecutionError error { GraphExecutionStage::Prepare };
             error.cause = vrento::vulkan::GraphExecutionCause::Resource(recorded.unwrap_err());
             return Err(rstd::move(error));
         }
         for (auto& buffer : request.buffers) {
-            auto binding = batch->BufferBinding(buffer.allocation);
+            auto binding = uploads->BufferBinding(buffer.allocation);
             auto existing = request.bindings.resolve(buffer.slot);
             if (existing) {
                 if ((*existing)->Info().identity != binding->Info().identity)
@@ -143,7 +144,7 @@ public:
     auto submit() -> Result<texture::SubmissionToken, GraphExecutionError> {
         if (state_ != FrameState::Recorded)
             return Err(GraphExecutionError { GraphExecutionStage::Submit });
-        auto result = resources_->SubmitFrame(work_.take().unwrap());
+        auto result = resources_->lock().unwrap()->SubmitFrame(work_.take().unwrap());
         if (result.is_err()) {
             auto error  = GraphExecutionError { GraphExecutionStage::Submit,
                                                 {},
@@ -160,9 +161,11 @@ public:
     }
     auto wait(texture::Serial timeout = 5'000'000'000) -> Result<empty, texture::Error> {
         if (state_ == FrameState::Completed) return Ok(empty {});
-        if (state_ != FrameState::Submitted || ! completion_ || ! resources_->Ready())
+        if (state_ != FrameState::Submitted || ! completion_)
             return Err(texture::Error { texture::ErrorKind::Invalid });
-        auto result = resources_->TextureContext().wait(*completion_, timeout);
+        auto resources = resources_->lock().unwrap();
+        if (! resources->Ready()) return Err(texture::Error { texture::ErrorKind::Invalid });
+        auto result = resources->TextureContext().wait(*completion_, timeout);
         if (result.is_err()) return result;
         state_ = FrameState::Completed;
         return Ok(empty {});

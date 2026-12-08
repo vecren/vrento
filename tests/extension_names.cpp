@@ -299,25 +299,27 @@ TEST(DeviceSession, OptionalSwapchainMaintenanceWithoutSurface) {
 }
 
 TEST(DeviceSession, SharedQueueAccess) {
+    using Ordering = rstd::sync::atomic::Ordering;
+    using Entered = rstd::sync::atomic::Atomic<u32>;
     auto session = DeviceSession::create().unwrap();
-    auto entered = rstd::sync::Arc<unsigned>::make(0u);
+    auto entered = rstd::sync::Arc<Entered>::make(u32());
     Option<rstd::thread::JoinHandle<empty>> worker;
     {
         auto access = session.queue_access();
         worker = Some(rstd::thread::spawn([shared = DeviceSession(session), entered = entered.clone()] {
-            __atomic_store_n(&*entered, 1u, __ATOMIC_RELEASE);
+            entered->store(u32(1), Ordering::Release);
             auto access = shared.queue_access();
-            __atomic_store_n(&*entered, 2u, __ATOMIC_RELEASE);
+            entered->store(u32(2), Ordering::Release);
             return empty {};
         }).unwrap());
         auto start = rstd::time::Instant::now();
-        while (__atomic_load_n(&*entered, __ATOMIC_ACQUIRE) == 0 &&
+        while (entered->load(Ordering::Acquire) == u32() &&
                start.elapsed().as_millis().to_primitive() < 5000)
             rstd::thread::yield_now();
-        rstd_assert(__atomic_load_n(&*entered, __ATOMIC_ACQUIRE) == 1);
+        rstd_assert(entered->load(Ordering::Acquire) == u32(1));
     }
     rstd_assert(rstd::move(worker.take().unwrap()).join().is_ok());
-    rstd_assert(__atomic_load_n(&*entered, __ATOMIC_ACQUIRE) == 2);
+    rstd_assert(entered->load(Ordering::Acquire) == u32(2));
 }
 
 TEST(DeviceSession, UuidAndApiVersion) {

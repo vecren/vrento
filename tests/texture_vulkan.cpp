@@ -54,7 +54,7 @@ auto semaphore(vk::DeviceSession session, bool timeline = false)
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     if (timeline) info.pNext = &type;
-    rstd_assert(session.device().handle().CreateSemaphore(info, owner->semaphore) == VK_SUCCESS);
+    rstd_assert(session.device().handle().CreateSemaphore(info, owner.get_mut().unwrap()->semaphore) == VK_SUCCESS);
     return owner;
 }
 auto pin(const rstd::sync::Arc<SynchronizationOwner>& owner)
@@ -836,8 +836,8 @@ TEST(TextureVulkan, Resources) {
     auto                     readback_factory = dyn<tex::TextureDevice>::from_ref(readback_device);
     tex::ImagePrepareContext atlas_context(readback_factory.as_mut_ref());
     auto atlas_preparer  = dyn<tex::TextureContentPreparer>::from_ref(atlas_context);
-    auto atlas           = rstd::sync::Arc<vrento::Image>::make();
-    atlas->header.format = vrento::TextureFormat::R8;
+    auto atlas = rstd::sync::Arc<vrento::Image>::make();
+    atlas.get_mut().unwrap()->header.format = vrento::TextureFormat::R8;
     auto* atlas_bytes    = new rstd::uint8_t[16] {};
     for (unsigned i = 0; i < 16; ++i) atlas_bytes[i] = rstd::uint8_t(i);
     vrento::Image::Slot atlas_slot;
@@ -846,7 +846,7 @@ TEST(TextureVulkan, Resources) {
         4, 4, isize(16), vrento::ImageDataPtr(atlas_bytes, [](rstd::uint8_t* data) {
             delete[] data;
         }) });
-    atlas->slots.push(rstd::move(atlas_slot));
+    atlas.get_mut().unwrap()->slots.push(rstd::move(atlas_slot));
     auto atlas_weak     = atlas.downgrade();
     auto prepared_atlas = atlas_preparer->PrepareImage(rstd::move(atlas)).unwrap();
     rstd_assert(prepared_atlas.len() == usize(1));
@@ -893,7 +893,7 @@ TEST(TextureVulkan, MixedSubmission) {
     auto              release_weak = release.downgrade();
     auto              fence        = rstd::sync::Arc<SynchronizationOwner>::make(session);
     VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    rstd_assert(session.device().handle().CreateFence(fence_info, fence->fence) == VK_SUCCESS);
+    rstd_assert(session.device().handle().CreateFence(fence_info, fence.get_mut().unwrap()->fence) == VK_SUCCESS);
     auto setup = context.Begin().unwrap();
     api->AttachSignal(
            setup, { device, *acquire->semaphore, vk::NativeSemaphoreKind::Binary, 0, pin(acquire) })
@@ -1306,27 +1306,27 @@ TEST(TextureVulkan, ReadReservationSerializesProducerWrites) {
     initial.commands()->UseTexture({ view, tex::Access::Sampled, tex::Stages::Fragment }).unwrap();
     auto token = context.Submit(rstd::move(initial)).unwrap();
     context.wait(token).unwrap();
+    struct Progress { bool prepared {}, release {}; };
     struct State {
-        rstd::sync::Mutex<empty> mutex;
-        rstd::sync::Condvar      changed;
-        bool                     prepared {}, release {};
+        rstd::sync::Mutex<Progress> progress;
+        rstd::sync::Condvar changed;
     };
     auto state  = rstd::sync::Arc<State>::make();
     auto worker = rstd::thread::spawn([session, view, state = state.clone()] {
                       auto read =
                           vk::prepare_texture_read(session, view, tex::Stages::Fragment).unwrap();
-                      auto lock       = state->mutex.lock().unwrap();
-                      state->prepared = true;
+                      auto progress = state->progress.lock().unwrap();
+                      progress->prepared = true;
                       state->changed.notify_all();
-                      state->changed.wait_while(lock, [&](auto&) {
-                          return ! state->release;
+                      state->changed.wait_while(progress, [](const auto& value) {
+                          return ! value.release;
                       });
                       vk::cancel_texture_read(read);
                   }).unwrap();
     {
-        auto lock = state->mutex.lock().unwrap();
-        state->changed.wait_while(lock, [&](auto&) {
-            return ! state->prepared;
+        auto progress = state->progress.lock().unwrap();
+        state->changed.wait_while(progress, [](const auto& value) {
+            return ! value.prepared;
         });
     }
     auto work = context.Begin().unwrap();
@@ -1339,8 +1339,8 @@ TEST(TextureVulkan, ReadReservationSerializesProducerWrites) {
               tex::ErrorKind::Busy);
     EXPECT_FALSE(texture.ready().valid());
     {
-        auto lock      = state->mutex.lock().unwrap();
-        state->release = true;
+        auto progress = state->progress.lock().unwrap();
+        progress->release = true;
         state->changed.notify_all();
     }
     (void)rstd::move(worker).join();

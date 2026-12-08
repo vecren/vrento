@@ -221,7 +221,9 @@ const vvk::SurfaceKHR&     Instance::surface() const { return m_surface; }
 
 bool Instance::offscreen() const { return ! m_surface; }
 
-void Instance::setSurface(VkSurfaceKHR sf) {
+void Instance::setSurface(VkSurfaceKHR sf) { replace_surface(sf); }
+
+void Instance::replace_surface(VkSurfaceKHR sf) const {
     m_surface = vvk::SurfaceKHR(sf, *m_vinst, m_vinst.Dispatch());
 }
 

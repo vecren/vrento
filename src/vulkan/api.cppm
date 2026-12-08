@@ -197,7 +197,8 @@ struct ExSwapchainObject {
     template<typename Self, typename = void>
     struct Api {
         using Trait = ExSwapchainObject;
-        auto AsSwapchain() -> ExSwapchain& { return rstd::trait_call<0>(this); }
+        // Swapchain operations follow the producer and completion capability protocol.
+        auto AsSwapchain() const -> ExSwapchain& { return rstd::trait_call<0>(this); }
     };
     template<typename T>
     using Funcs = rstd::TraitFuncs<&T::AsSwapchain>;
@@ -455,6 +456,7 @@ constexpr rstd::uint32_t WP_VULKAN_VERSION { VK_API_VERSION_1_2 };
 constexpr const char*    WP_APPLICATION_NAME { "scene render" };
 
 class Device;
+class DeviceSession;
 class Instance {
 public:
     Instance()  = default;
@@ -480,6 +482,9 @@ public:
     bool supportLayer(ref<str>) const;
 
 private:
+    friend class DeviceSession;
+    void replace_surface(VkSurfaceKHR) const;
+
     Option<vvk::VulkanLoader> m_loader;
     vvk::InstanceDispatch     m_dld;
     vvk::Instance             m_vinst;
@@ -488,7 +493,7 @@ private:
     vvk::PhysicalDevice      m_gpu {};
     rstd::uint32_t           m_api_version { WP_VULKAN_VERSION };
 
-    vvk::SurfaceKHR  m_surface {};
+    mutable vvk::SurfaceKHR m_surface {};
     BTreeSet<String> m_extensions { BTreeSet<String>::make() };
     Vec<CString>     m_enabled_extensions;
     BTreeSet<String> m_layers { BTreeSet<String>::make() };
@@ -617,7 +622,7 @@ public:
     static auto SurfaceExtent(const vvk::PhysicalDevice&, VkSurfaceKHR, VkExtent2D requested)
         -> Result<VkExtent2D, VkResult>;
     static bool Create(Device&, VkSurfaceKHR, VkExtent2D, Swapchain&, SwapchainOptions = {});
-    static auto CreateResult(Device&, VkSurfaceKHR, VkExtent2D, Swapchain&, SwapchainOptions = {})
+    static auto CreateResult(const Device&, VkSurfaceKHR, VkExtent2D, Swapchain&, SwapchainOptions = {})
         -> VkResult;
     const vvk::SwapchainKHR& handle() const;
     VkFormat                 format() const;
@@ -876,6 +881,10 @@ public:
     auto         MemoryBudget() const -> MemoryBudgetSnapshot;
 
 private:
+    friend class DeviceSession;
+    auto replace_swapchain(VkSurfaceKHR, VkExtent2D, SwapchainOptions) const -> VkResult;
+    void clear_swapchain() const;
+
     auto ChooseDeviceQueue(VkSurfaceKHR = {}) -> Result<Vec<VkDeviceQueueCreateInfo>, BackendError>;
 
     const vvk::InstanceDispatch* m_instance_dispatch {};
@@ -893,9 +902,9 @@ private:
     Vec<CString>           m_enabled_instance_extensions;
     Vec<CString>           m_enabled_device_extensions;
 
-    Swapchain m_swapchain;
+    mutable Swapchain m_swapchain;
     // Memory diagnostics can sample while the surface owner replaces the swapchain.
-    Atomic<u64> m_swapchain_image_pixel_bytes {};
+    mutable Atomic<u64> m_swapchain_image_pixel_bytes {};
 
     vvk::CommandPool m_command_pool;
 
@@ -903,7 +912,7 @@ private:
     QueueParameters      m_present_queue;
     Vec<QueueParameters> m_queues;
 
-    VkExtent2D m_extent { 1, 1 };
+    mutable VkExtent2D m_extent { 1, 1 };
 };
 
 // ---------- Util.hpp ----------
@@ -1113,14 +1122,14 @@ public:
 
     auto TryAllocate(const BufferAllocationRequest& request)
         -> Result<BufferAllocation, BackendError>;
-    auto TryQueueWrite(BufferAllocation&, slice<rstd::uint8_t>, VkDeviceSize destination_offset = 0)
+    auto TryQueueWrite(const BufferAllocation&, slice<rstd::uint8_t>, VkDeviceSize destination_offset = 0)
         -> Result<BufferUploadTicket, BackendError>;
-    auto TryQueueZero(BufferAllocation&) -> Result<BufferUploadTicket, BackendError>;
+    auto TryQueueZero(const BufferAllocation&) -> Result<BufferUploadTicket, BackendError>;
     auto TryPreparePendingUploads(RecordedBufferUploads&) -> Result<empty, BackendError>;
     auto TryRecordUploads(vvk::CommandBuffer&, RecordedBufferUploads&)
         -> Result<empty, BackendError>;
     Option<BufferAllocation>   Allocate(const BufferAllocationRequest& request);
-    Option<BufferUploadTicket> QueueWrite(BufferAllocation& allocation, slice<rstd::uint8_t> data,
+    Option<BufferUploadTicket> QueueWrite(const BufferAllocation& allocation, slice<rstd::uint8_t> data,
                                           VkDeviceSize destination_offset = 0);
 
     bool HasPendingUploads() const noexcept;
@@ -1156,12 +1165,12 @@ struct BufferBackend {
         }
 
         // Success consumes the borrowed bytes; GPU retirement owns staging independently.
-        auto QueueBufferWrite(rstd::mut_ref<BufferAllocation> allocation,
+        auto QueueBufferWrite(rstd::ref<BufferAllocation> allocation,
                               rstd::slice<rstd::u8> content, VkDeviceSize destination_offset = 0)
             -> Result<BufferUploadTicket, BackendError> {
             return rstd::trait_call<1>(this, allocation, content, destination_offset);
         }
-        auto QueueBufferZero(rstd::mut_ref<BufferAllocation> allocation)
+        auto QueueBufferZero(rstd::ref<BufferAllocation> allocation)
             -> Result<BufferUploadTicket, BackendError> {
             return rstd::trait_call<2>(this, allocation);
         }
@@ -1436,6 +1445,14 @@ private:
 #endif
 
 } // namespace vulkan
+
+namespace detail
+{
+template<typename T>
+struct ExSwapchainStorage {
+    mutable Box<T> swapchain;
+};
+}
 } // namespace vrento
 
 export namespace rstd
@@ -1446,8 +1463,9 @@ struct Impl<Copy, vrento::vulkan::Extension> {};
 
 template<typename T>
     requires requires(T& value) { static_cast<vrento::ExSwapchain&>(value); }
-struct Impl<vrento::ExSwapchainObject, Box<T>> : ImplBase<Box<T>> {
-    auto AsSwapchain() -> vrento::ExSwapchain& { return *this->self(); }
+struct Impl<vrento::ExSwapchainObject, vrento::detail::ExSwapchainStorage<T>>
+    : ImplBase<vrento::detail::ExSwapchainStorage<T>> {
+    auto AsSwapchain() const -> vrento::ExSwapchain& { return *this->self().swapchain; }
 };
 
 template<>
@@ -1472,7 +1490,7 @@ struct Impl<vrento::vulkan::BufferBackend, vrento::vulkan::BufferManager>
         return this->self().TryAllocate(request);
     }
 
-    auto QueueBufferWrite(mut_ref<vrento::vulkan::BufferAllocation> allocation, slice<u8> content,
+    auto QueueBufferWrite(ref<vrento::vulkan::BufferAllocation> allocation, slice<u8> content,
                           VkDeviceSize destination_offset)
         -> Result<vrento::vulkan::BufferUploadTicket, vrento::vulkan::BackendError> {
         return this->self().TryQueueWrite(
@@ -1481,7 +1499,7 @@ struct Impl<vrento::vulkan::BufferBackend, vrento::vulkan::BufferManager>
                 reinterpret_cast<const rstd::uint8_t*>(content.as_raw_ptr()), content.len()),
             destination_offset);
     }
-    auto QueueBufferZero(mut_ref<vrento::vulkan::BufferAllocation> allocation)
+    auto QueueBufferZero(ref<vrento::vulkan::BufferAllocation> allocation)
         -> Result<vrento::vulkan::BufferUploadTicket, vrento::vulkan::BackendError> {
         return this->self().TryQueueZero(*allocation);
     }
@@ -1491,7 +1509,9 @@ struct Impl<vrento::vulkan::BufferBackend, vrento::vulkan::BufferManager>
 
 template<typename T, typename... Args>
 auto vrento::ExSwapchain::Make(Args&&... args) -> ExSwapchainOwner {
-    auto owner = ExSwapchainOwner::make(Box<T>::make(rstd::forward<Args>(args)...));
+    auto owner = ExSwapchainOwner::make(detail::ExSwapchainStorage<T> {
+        Box<T>::make(rstd::forward<Args>(args)...)
+    });
     owner->AsSwapchain().m_owner = owner.downgrade();
     return owner;
 }

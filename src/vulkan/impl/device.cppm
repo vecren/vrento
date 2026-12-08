@@ -555,14 +555,21 @@ bool Device::recreateSwapchain(VkSurfaceKHR surface, VkExtent2D extent, Swapchai
 }
 auto Device::recreateSwapchainResult(VkSurfaceKHR surface, VkExtent2D extent,
                                      SwapchainOptions options) -> VkResult {
+    return replace_swapchain(surface, extent, options);
+}
+
+auto Device::replace_swapchain(VkSurfaceKHR surface, VkExtent2D extent,
+                               SwapchainOptions options) const -> VkResult {
     auto result =
         observe_result(Swapchain::CreateResult(*this, surface, extent, m_swapchain, options));
     m_swapchain_image_pixel_bytes.store(u64(m_swapchain.image_pixel_bytes()), Ordering::Relaxed);
-    if (result == VK_SUCCESS) set_out_extent(m_swapchain.extent());
+    if (result == VK_SUCCESS) m_extent = m_swapchain.extent();
     return result;
 }
 
-void Device::releaseSwapchain() {
+void Device::releaseSwapchain() { clear_swapchain(); }
+
+void Device::clear_swapchain() const {
     m_swapchain.reset();
     m_swapchain_image_pixel_bytes.store(u64 {}, Ordering::Relaxed);
     m_extent = {};

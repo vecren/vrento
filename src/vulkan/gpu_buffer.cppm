@@ -15,37 +15,40 @@ struct BufferRangeState {
     rstd::uint32_t       released_to { VK_QUEUE_FAMILY_IGNORED };
     bool                 defined {};
 };
-struct GpuBufferState {
-    DeviceSession         session;
-    vvk::AllocatedBuffer  allocation;
-    VkBufferUsageFlags    usage;
-    VkDeviceSize          bytes;
-    tex::Identity         identity;
+struct BufferAccess {
     Vec<BufferRangeState> ranges;
     tex::Serial           revision {}, recording {};
     tex::SubmissionToken  last_use;
     unsigned              readers {};
     bool                  uncertain {};
+    explicit BufferAccess(VkDeviceSize bytes) { ranges.push({ 0, bytes }); }
+};
+struct GpuBufferState {
+    DeviceSession                    session;
+    vvk::AllocatedBuffer             allocation;
+    VkBufferUsageFlags               usage;
+    VkDeviceSize                     bytes;
+    tex::Identity                    identity;
+    rstd::sync::Mutex<BufferAccess>   access;
     GpuBufferState(DeviceSession owner, vvk::AllocatedBuffer value, VkDeviceSize bytes,
                    VkBufferUsageFlags flags)
         : session(rstd::move(owner)),
           allocation(rstd::move(value)),
           usage(flags),
+          bytes(bytes),
           identity(next_texture_identity(session)),
-          bytes(bytes) {
+          access(bytes) {
         identity.resource |= tex::Serial(1) << 63;
-        ranges.push({ 0, bytes });
     }
 };
 struct BufferReadReservation {
     Arc<GpuBufferState> state;
-    bool                active { true };
-    explicit BufferReadReservation(Arc<GpuBufferState> owner): state(rstd::move(owner)) {
-        ++state->readers;
-    }
-    void release() {
+    mutable bool        active { true };
+    explicit BufferReadReservation(Arc<GpuBufferState> owner): state(rstd::move(owner)) {}
+    void release() const {
+        auto access = state->access.lock().unwrap();
         if (active) {
-            --state->readers;
+            --access->readers;
             active = false;
         }
     }
@@ -54,21 +57,29 @@ struct BufferReadReservation {
 struct BufferTransaction {
     Arc<GpuBufferState>             state;
     tex::Serial                     recording;
-    Vec<BufferRangeState>           ranges;
-    Vec<Arc<BufferReadReservation>> readers;
-    bool                            written {};
-    BufferTransaction(Arc<GpuBufferState> owner, tex::Serial id)
-        : state(rstd::move(owner)), recording(id), ranges(state->ranges.clone()) {}
-    void Commit(tex::SubmissionToken token) {
-        state->ranges   = rstd::move(ranges);
-        state->last_use = rstd::move(token);
-        if (written) ++state->revision;
-        state->recording = 0;
-        for (auto& reader : readers) reader->release();
+    struct Commands {
+        Vec<BufferRangeState>           ranges;
+        Vec<Arc<BufferReadReservation>> readers;
+        bool                            written {};
+    };
+    // This payload is owned by the mutually exclusive recording and completion paths.
+    mutable Commands commands;
+    BufferTransaction(Arc<GpuBufferState> owner, tex::Serial id, Vec<BufferRangeState> ranges)
+        : state(rstd::move(owner)), recording(id), commands { rstd::move(ranges) } {}
+    void Commit(tex::SubmissionToken token) const {
+        {
+            auto access = state->access.lock().unwrap();
+            access->ranges   = rstd::move(commands.ranges);
+            access->last_use = rstd::move(token);
+            if (commands.written) ++access->revision;
+            access->recording = 0;
+        }
+        for (const auto& reader : commands.readers) reader->release();
     }
-    void Uncertain() { state->uncertain = true; }
-    void Cancel() {
-        if (state->recording == recording) state->recording = 0;
+    void Uncertain() const { state->access.lock().unwrap()->uncertain = true; }
+    void Cancel() const {
+        auto access = state->access.lock().unwrap();
+        if (access->recording == recording) access->recording = 0;
     }
     ~BufferTransaction() { Cancel(); }
 };
@@ -81,11 +92,11 @@ export namespace rstd
 template<>
 struct Impl<vrento::vulkan::NativeSubmissionParticipant, vrento::vulkan::BufferTransactionOwner>
     : ImplBase<vrento::vulkan::BufferTransactionOwner> {
-    void Commit(vrento::texture::SubmissionToken token) {
+    void Commit(vrento::texture::SubmissionToken token) const {
         self().transaction->Commit(rstd::move(token));
     }
-    void Uncertain() { self().transaction->Uncertain(); }
-    void Cancel() { self().transaction->Cancel(); }
+    void Uncertain() const { self().transaction->Uncertain(); }
+    void Cancel() const { self().transaction->Cancel(); }
 };
 } // namespace rstd
 export namespace vrento::vulkan
@@ -99,29 +110,38 @@ struct GpuBufferUse {
 class GpuBuffer {
     Arc<GpuBufferState> state_;
     explicit GpuBuffer(Arc<GpuBufferState> state): state_(rstd::move(state)) {}
-    auto transaction(tex::Submission& work) const -> Result<Arc<BufferTransaction>, tex::Error> {
+    auto transaction(tex::Submission& work, bool write = false) const -> Result<Arc<BufferTransaction>, tex::Error> {
         auto native = texture_recording(work, state_->session);
         if (native.is_err()) return Err(native.unwrap_err());
         auto recording = native.unwrap();
-        if (state_->uncertain) return Err(tex::Error { tex::ErrorKind::Closed });
-        if (state_->recording && state_->recording != recording->identity)
-            return Err(tex::Error { tex::ErrorKind::Busy });
-        for (const auto& value : recording->retained) {
-            auto existing = rstd::any::downcast_ref<BufferTransactionOwner>(value.deref());
-            if (existing &&
-                Arc<GpuBufferState>::ptr_eq(existing.unwrap()->transaction->state, state_))
-                return Ok(existing.unwrap()->transaction.clone());
+        Vec<BufferRangeState> ranges;
+        tex::SubmissionToken last_use;
+        {
+            auto access = state_->access.lock().unwrap();
+            if (access->uncertain) return Err(tex::Error { tex::ErrorKind::Closed });
+            if ((access->recording && access->recording != recording->identity) || (write && access->readers))
+                return Err(tex::Error { tex::ErrorKind::Busy });
+            if (write && access->revision == ~tex::Serial {})
+                return Err(tex::Error { tex::ErrorKind::Invalid });
+            for (const auto& value : recording->retained) {
+                auto existing = rstd::any::downcast_ref<BufferTransactionOwner>(value.deref());
+                if (existing &&
+                    Arc<GpuBufferState>::ptr_eq(existing.unwrap()->transaction->state, state_))
+                    return Ok(existing.unwrap()->transaction.clone());
+            }
+            ranges = access->ranges.clone();
+            last_use = access->last_use;
+            access->recording = recording->identity;
         }
-        auto value = Arc<BufferTransaction>::make(state_.clone(), recording->identity);
-        if (state_->last_use.valid()) {
-            auto waited = work.commands()->Wait(state_->last_use, tex::Stages::All);
+        auto value = Arc<BufferTransaction>::make(state_.clone(), recording->identity, rstd::move(ranges));
+        if (last_use.valid()) {
+            auto waited = work.commands()->Wait(rstd::move(last_use), tex::Stages::All);
             if (waited.is_err()) return Err(waited.unwrap_err());
         }
         recording->participants.push(
             Arc<dyn<NativeSubmissionParticipant>>::make(BufferTransactionOwner { value.clone() }));
         recording->retained.push(
             Box<dyn<rstd::any::Any>>::make(BufferTransactionOwner { value.clone() }));
-        state_->recording = recording->identity;
         return Ok(rstd::move(value));
     }
 
@@ -149,19 +169,19 @@ public:
     auto size() const -> VkDeviceSize { return state_->bytes; }
     auto native() const -> VkBuffer { return state_->allocation.handle(); }
     auto session() const -> const DeviceSession& { return state_->session; }
-    auto content_revision() const -> tex::Serial { return state_->revision; }
+    auto content_revision() const -> tex::Serial { return state_->access.lock().unwrap()->revision; }
     auto reserve_read() const -> Result<Arc<BufferReadReservation>, tex::Error> {
-        if (state_->session.lost() || state_->uncertain || state_->recording)
+        auto access = state_->access.lock().unwrap();
+        if (state_->session.lost() || access->uncertain || access->recording)
             return Err(tex::Error { tex::ErrorKind::Busy });
+        ++access->readers;
         return Ok(Arc<BufferReadReservation>::make(state_.clone()));
     }
     auto use(tex::Submission& work, GpuBufferUse use,
              Option<Arc<BufferReadReservation>> reader = None()) const
         -> Result<empty, tex::Error> {
-        if (! use.size || use.offset > size() || use.size > size() - use.offset || ! use.stages ||
-            (use.write && (state_->readers || state_->revision == ~tex::Serial {})))
-            return Err(tex::Error { use.write && state_->readers ? tex::ErrorKind::Busy
-                                                                 : tex::ErrorKind::Invalid });
+        if (! use.size || use.offset > size() || use.size > size() - use.offset || ! use.stages)
+            return Err(tex::Error { tex::ErrorKind::Invalid });
         struct Required {
             VkAccessFlags      access;
             VkBufferUsageFlags usage;
@@ -196,13 +216,13 @@ public:
                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                        VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
         if (use.stages & ~allowed) return Err(tex::Error { tex::ErrorKind::Unsupported });
-        auto result = transaction(work);
+        auto result = transaction(work, use.write);
         if (result.is_err()) return Err(result.unwrap_err());
         auto                  pending   = result.unwrap();
         auto                  recording = texture_recording(work, state_->session).unwrap();
         auto                  family    = recording->signal->queue.family_index;
         Vec<BufferRangeState> ranges;
-        for (const auto& previous : pending->ranges) {
+        for (const auto& previous : pending->commands.ranges) {
             if (previous.end <= use.offset || previous.begin >= use.offset + use.size) {
                 ranges.push(BufferRangeState(previous));
                 continue;
@@ -218,7 +238,7 @@ public:
                 (previous.begin < use.offset || previous.end > use.offset + use.size))
                 return Err(tex::Error { tex::ErrorKind::Unsupported });
         }
-        for (const auto& previous : pending->ranges) {
+        for (const auto& previous : pending->commands.ranges) {
             if (previous.end <= use.offset || previous.begin >= use.offset + use.size) continue;
             auto begin = rstd::cmp::max(previous.begin, use.offset);
             auto end   = rstd::cmp::min(previous.end, use.offset + use.size);
@@ -260,9 +280,9 @@ public:
                 ranges.push(rstd::move(right));
             }
         }
-        pending->ranges = rstd::move(ranges);
-        pending->written |= use.write;
-        if (reader) pending->readers.push(reader->clone());
+        pending->commands.ranges = rstd::move(ranges);
+        pending->commands.written |= use.write;
+        if (reader) pending->commands.readers.push(reader->clone());
         return Ok(empty {});
     }
     auto release(tex::Submission& work, VkDeviceSize offset, VkDeviceSize bytes,
@@ -281,12 +301,12 @@ public:
         auto recording = texture_recording(work, state_->session).unwrap();
         auto family    = recording->signal->queue.family_index;
         if (family == destination) return Ok(empty {});
-        for (const auto& range : pending->ranges)
+        for (const auto& range : pending->commands.ranges)
             if (range.end > offset && range.begin < offset + bytes &&
                 (range.family != family || range.released_to != VK_QUEUE_FAMILY_IGNORED))
                 return Err(tex::Error { tex::ErrorKind::Invalid });
         Vec<BufferRangeState> ranges;
-        for (auto range : pending->ranges) {
+        for (auto range : pending->commands.ranges) {
             if (range.end <= offset || range.begin >= offset + bytes) {
                 ranges.push(rstd::move(range));
                 continue;
@@ -326,17 +346,18 @@ public:
             range.released_to = destination;
             ranges.push(rstd::move(range));
         }
-        pending->ranges = rstd::move(ranges);
+        pending->commands.ranges = rstd::move(ranges);
         return Ok(empty {});
     }
     auto readback() const -> Result<Vec<u8>, tex::Error> {
-        if (state_->recording || state_->uncertain) return Err(tex::Error { tex::ErrorKind::Busy });
-        if (state_->last_use.valid()) {
-            auto ready = state_->last_use.poll();
+        auto access = state_->access.lock().unwrap();
+        if (access->recording || access->uncertain) return Err(tex::Error { tex::ErrorKind::Busy });
+        if (access->last_use.valid()) {
+            auto ready = access->last_use.poll();
             if (ready.is_err()) return Err(ready.unwrap_err());
             if (! ready.unwrap()) return Err(tex::Error { tex::ErrorKind::Busy });
         }
-        for (const auto& range : state_->ranges)
+        for (const auto& range : access->ranges)
             if (! range.defined || ! (range.access & VK_ACCESS_HOST_READ_BIT))
                 return Err(tex::Error { tex::ErrorKind::Invalid });
         auto allocation = state_->allocation.allocation();

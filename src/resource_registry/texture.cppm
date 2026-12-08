@@ -23,7 +23,7 @@ struct TextureProducer {
     template<typename Self, typename = void>
     struct Api {
         using Trait = TextureProducer;
-        auto Pump(vulkan::TextureContext& context, double seconds)
+        auto Pump(vulkan::TextureContext& context, double seconds) const
             -> Result<empty, resource::ResourceError> {
             return rstd::trait_call<0>(this, context, seconds);
         }
@@ -68,44 +68,63 @@ public:
             auto completion = m_slots[slot].view.texture().ready();
             if (completion.valid()) return completion;
         }
-        return m_completion;
+        return UploadCompletion();
     }
-    auto UploadCompletion() const -> texture::SubmissionToken { return m_completion; }
-    void MarkPending() { m_pending = true; }
-    void MarkRecording(const texture::SubmissionReceipt& receipt) {
-        if (m_pending) {
-            m_receipt  = Some(texture::SubmissionReceipt(receipt));
-            m_recorded = false;
+    auto UploadCompletion() const -> texture::SubmissionToken {
+        auto state = m_upload.lock().unwrap();
+        return state->completion;
+    }
+    void MarkPending() const {
+        auto state = m_upload.lock().unwrap();
+        state->pending = true;
+    }
+    void MarkRecording(const texture::SubmissionReceipt& receipt) const {
+        Option<texture::SubmissionReceipt> retired;
+        auto state = m_upload.lock().unwrap();
+        if (state->pending) {
+            retired = rstd::exchange(state->receipt, Some(texture::SubmissionReceipt(receipt)));
+            state->recorded = false;
         }
     }
-    void MarkRecorded() {
-        if (m_pending) m_recorded = true;
+    void MarkRecorded() const {
+        auto state = m_upload.lock().unwrap();
+        if (state->pending) state->recorded = true;
     }
     auto InitialReadiness(Option<texture::SubmissionReceipt> work = None()) const
         -> Result<ImageReadiness, texture::Error> {
-        if (m_receipt && m_receipt->uncertain()) return Ok(ImageReadiness::Uncertain);
-        if (m_pending) {
-            if (m_recorded && m_receipt && m_receipt->submitted())
-                return Ok(ImageReadiness::Submitted);
-            if (m_recorded && m_receipt && ! m_receipt->submitted() && ! m_receipt->cancelled() &&
-                work && m_receipt->same(*work))
-                return Ok(ImageReadiness::Recorded);
-            return Ok(ImageReadiness::Pending);
+        texture::SubmissionToken completion;
+        {
+            auto state = m_upload.lock().unwrap();
+            const auto status = state->receipt ? state->receipt->status() : texture::SubmissionStatus::Cancelled;
+            if (status == texture::SubmissionStatus::Uncertain) return Ok(ImageReadiness::Uncertain);
+            if (state->pending) {
+                if (state->recorded && status == texture::SubmissionStatus::Submitted)
+                    return Ok(ImageReadiness::Submitted);
+                if (state->recorded && status == texture::SubmissionStatus::Recording &&
+                    work && state->receipt->same(*work))
+                    return Ok(ImageReadiness::Recorded);
+                return Ok(ImageReadiness::Pending);
+            }
+            completion = state->completion;
         }
-        if (! m_completion.valid()) return Ok(ImageReadiness::Allocated);
-        auto polled = m_completion.poll();
+        if (! completion.valid()) return Ok(ImageReadiness::Allocated);
+        auto polled = completion.poll();
         if (polled.is_err()) return Err(polled.unwrap_err());
         return Ok(polled.unwrap() ? ImageReadiness::Complete : ImageReadiness::Submitted);
     }
-    void MarkSubmitted(texture::SubmissionToken completion) {
-        m_pending    = false;
-        m_completion = rstd::move(completion);
+    void MarkSubmitted(texture::SubmissionToken completion) const {
+        texture::SubmissionToken retired;
+        auto state = m_upload.lock().unwrap();
+        state->pending = false;
+        retired = rstd::exchange(state->completion, rstd::move(completion));
     }
-    void CancelPending() {
-        m_pending = m_recorded = false;
-        m_receipt              = None();
+    void CancelPending() const {
+        Option<texture::SubmissionReceipt> retired;
+        auto state = m_upload.lock().unwrap();
+        state->pending = state->recorded = false;
+        retired = state->receipt.take();
     }
-    auto Pump(vulkan::TextureContext& context, double seconds)
+    auto Pump(vulkan::TextureContext& context, double seconds) const
         -> Result<empty, resource::ResourceError> {
         return m_producer.is_some() ? (*m_producer)->Pump(context, seconds) : Ok(empty {});
     }
@@ -114,9 +133,12 @@ private:
     Vec<TextureSlot>                   m_slots;
     vulkan::ImageSlotsRef              m_native;
     Option<Arc<dyn<TextureProducer>>>  m_producer;
-    texture::SubmissionToken           m_completion;
-    bool                               m_pending {}, m_recorded {};
-    Option<texture::SubmissionReceipt> m_receipt;
+    struct UploadState {
+        texture::SubmissionToken completion;
+        bool pending {}, recorded {};
+        Option<texture::SubmissionReceipt> receipt;
+    };
+    rstd::sync::Mutex<UploadState> m_upload;
 };
 
 struct TextureUpdateState {
@@ -124,19 +146,25 @@ struct TextureUpdateState {
     bool                               recorded {};
 };
 struct PreparedTextureUpdate {
+    using SharedState = Arc<rstd::sync::Mutex<TextureUpdateState>>;
     Arc<TextureAllocation>      allocation;
     Vec<texture::TextureUpload> uploads;
     bool                        transparent {}, sampled {};
-    Arc<TextureUpdateState>     state { Arc<TextureUpdateState>::make() };
+    SharedState                 state { SharedState::make() };
     auto                        Readiness(Option<texture::SubmissionReceipt> work = None()) const
         -> Result<ImageReadiness, texture::Error> {
-        if (! state->receipt || state->receipt->cancelled()) return Ok(ImageReadiness::Pending);
-        if (state->receipt->uncertain()) return Ok(ImageReadiness::Uncertain);
-        if (! state->receipt->submitted())
-            return Ok(state->recorded && work && state->receipt->same(*work)
-                          ? ImageReadiness::Recorded
-                          : ImageReadiness::Pending);
-        if (! state->recorded) return Err(texture::Error { texture::ErrorKind::Invalid });
+        {
+            auto progress = state->lock().unwrap();
+            if (! progress->receipt) return Ok(ImageReadiness::Pending);
+            const auto status = progress->receipt->status();
+            if (status == texture::SubmissionStatus::Cancelled) return Ok(ImageReadiness::Pending);
+            if (status == texture::SubmissionStatus::Uncertain) return Ok(ImageReadiness::Uncertain);
+            if (status == texture::SubmissionStatus::Recording)
+                return Ok(progress->recorded && work && progress->receipt->same(*work)
+                              ? ImageReadiness::Recorded
+                              : ImageReadiness::Pending);
+            if (! progress->recorded) return Err(texture::Error { texture::ErrorKind::Invalid });
+        }
         bool complete = true;
         for (usize slot {}; slot < allocation->Slots().len(); ++slot) {
             auto token = allocation->Completion(slot);
@@ -174,10 +202,13 @@ struct PreparedTextureUpdate {
     }
     auto Record(texture::Submission& work, const vulkan::DeviceSession& session) const
         -> Result<empty, texture::Error> {
-        if (state->receipt && ! state->receipt->cancelled())
-            return Err(texture::Error { texture::ErrorKind::Busy });
-        state->recorded = false;
-        state->receipt  = Some(work.receipt());
+        {
+            auto progress = state->lock().unwrap();
+            if (progress->receipt && ! progress->receipt->cancelled())
+                return Err(texture::Error { texture::ErrorKind::Busy });
+            progress->recorded = false;
+            progress->receipt  = Some(work.receipt());
+        }
         allocation->MarkRecording(work.receipt());
         work.retain(allocation.clone());
         auto commands = work.commands();
@@ -219,7 +250,10 @@ struct PreparedTextureUpdate {
                         slot.view, slot.sampler, texture::Stages::Fragment);
                     if (used.is_err()) return used;
                 }
-        state->recorded = true;
+        {
+            auto progress = state->lock().unwrap();
+            progress->recorded = true;
+        }
         allocation->MarkRecorded();
         return Ok(empty {});
     }
@@ -243,13 +277,13 @@ struct TextureProducerFactory {
     struct Api {
         using Trait = TextureProducerFactory;
         auto Create(vulkan::TextureContext& context, Arc<Image> image,
-                    Option<Arc<dyn<VideoPlayback>>> playback)
+                    Option<Arc<dyn<VideoPlayback>>> playback) const
             -> Result<ProducedTexture, resource::ResourceError> {
             return rstd::trait_call<0>(this, context, rstd::move(image), rstd::move(playback));
         }
         // Clear preserves producers retained by allocations and in-flight submissions.
-        void Clear() { rstd::trait_call<1>(this); }
-        auto Drain(u64 timeout_ns) -> Result<empty, resource::ResourceError> {
+        void Clear() const { rstd::trait_call<1>(this); }
+        auto Drain(u64 timeout_ns) const -> Result<empty, resource::ResourceError> {
             return rstd::trait_call<2>(this, timeout_ns);
         }
     };

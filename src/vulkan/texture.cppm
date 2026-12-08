@@ -10,6 +10,8 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 using rstd::sync::Arc;
 using rstd::sync::Weak;
+using rstd::sync::atomic::Atomic;
+using rstd::sync::atomic::Ordering;
 using rstd::vec::SmallVec;
 
 export namespace vrento::vulkan
@@ -104,33 +106,39 @@ inline auto image_usage(tex::Usage usage) -> VkImageUsageFlags {
     return flags;
 }
 struct NativeTextureStates {
-    // States and the slot use the associated StorageState lock. The slot is only valid
-    // for the TextureRecording whose identity matches StorageState::recording.
+    // The slot belongs to the recording named by the enclosing texture access state.
     SmallVec<NativeAccess, 1> states;
     usize                     recording_slot {};
-    bool                      uncertain {};
-    bool is_uncertain() const { return __atomic_load_n(&uncertain, __ATOMIC_ACQUIRE); }
-    void mark_uncertain() { __atomic_store_n(&uncertain, true, __ATOMIC_RELEASE); }
-};
-struct TextureDeviceStatus {
-    DeviceSession            session;
-    Arc<NativeTextureStates> texture;
-    auto                     Check() const -> Result<empty, tex::Error> {
-        if (session.lost()) return Err(tex::Error { tex::ErrorKind::Lost, VK_ERROR_DEVICE_LOST });
-        if (texture && texture->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
-        return Ok(empty {});
+    NativeTextureStates(tex::Count subresources, NativeAccess initial)
+        : states(SmallVec<NativeAccess, 1>::with_capacity(usize(subresources))) {
+        for (tex::Count i = 0; i < subresources; ++i) states.push(NativeAccess(initial));
     }
 };
+inline auto native_states(tex::StorageAccess& access) -> NativeTextureStates& {
+    return *rstd::any::downcast_mut<NativeTextureStates>(access.backend->deref_mut()).unwrap();
+}
 struct NativeTexture {
     DeviceSession                    session;
     vvk::AllocatedImage              image;
     VkImage                          borrowed {};
     Option<Arc<dyn<rstd::any::Any>>> external;
-    Arc<NativeTextureStates>         tracking { Arc<NativeTextureStates>::make() };
+    Atomic<bool>                      uncertain {};
     NativeTexture(DeviceSession s, vvk::AllocatedImage value)
         : session(rstd::move(s)), image(rstd::move(value)) {}
     NativeTexture(DeviceSession s, VkImage value, Arc<dyn<rstd::any::Any>> owner)
         : session(rstd::move(s)), borrowed(value), external(Some(rstd::move(owner))) {}
+    bool is_uncertain() const { return uncertain.load(Ordering::Acquire); }
+    void mark_uncertain() const { uncertain.store(true, Ordering::Release); }
+};
+struct TextureDeviceStatus {
+    DeviceSession            session;
+    Arc<dyn<rstd::any::Any>> texture;
+    auto                     Check() const -> Result<empty, tex::Error> {
+        if (session.lost()) return Err(tex::Error { tex::ErrorKind::Lost, VK_ERROR_DEVICE_LOST });
+        if (rstd::any::downcast_ref<NativeTexture>(texture.deref()).unwrap()->is_uncertain())
+            return Err(tex::Error { tex::ErrorKind::Closed });
+        return Ok(empty {});
+    }
 };
 struct NativeView {
     DeviceSession  session;
@@ -151,7 +159,7 @@ struct NativeSampler {
 };
 inline auto native_texture_status(const tex::TextureRef& texture, const NativeTexture& native)
     -> Result<empty, tex::Error> {
-    if (native.tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
+    if (native.is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
     return texture.check();
 }
 inline auto checked_native_texture(const tex::TextureRef& texture)
@@ -292,25 +300,25 @@ struct SubmissionFence {
     vvk::Fence                       owned;
     VkFence                          borrowed {};
     Option<Arc<dyn<rstd::any::Any>>> owner;
-    bool                             completed {};
+    Atomic<bool>                      completed {};
     explicit SubmissionFence(DeviceSession value): session(rstd::move(value)) {}
     auto handle() const -> VkFence { return borrowed ? borrowed : *owned; }
-    auto Poll() -> Result<bool, tex::Error> {
-        if (__atomic_load_n(&completed, __ATOMIC_ACQUIRE)) return Ok(true);
+    auto Poll() const -> Result<bool, tex::Error> {
+        if (completed.load(Ordering::Acquire)) return Ok(true);
         auto result = session.observe_result(session.device().handle().Dispatch().vkGetFenceStatus(
             *session.device().handle(), handle()));
         if (result == VK_NOT_READY) return Ok(false);
         if (result != VK_SUCCESS) return Err(texture_error(result));
-        __atomic_store_n(&completed, true, __ATOMIC_RELEASE);
+        completed.store(true, Ordering::Release);
         return Ok(true);
     }
-    auto Wait(tex::Serial timeout) -> Result<empty, tex::Error> {
-        if (__atomic_load_n(&completed, __ATOMIC_ACQUIRE)) return Ok(empty {});
+    auto Wait(tex::Serial timeout) const -> Result<empty, tex::Error> {
+        if (completed.load(Ordering::Acquire)) return Ok(empty {});
         auto fence  = handle();
         auto result = session.observe_result(session.device().handle().Dispatch().vkWaitForFences(
             *session.device().handle(), 1, &fence, VK_TRUE, timeout));
         if (result != VK_SUCCESS) return Err(texture_error(result));
-        __atomic_store_n(&completed, true, __ATOMIC_RELEASE);
+        completed.store(true, Ordering::Release);
         return Ok(empty {});
     }
 };
@@ -409,8 +417,8 @@ struct ProducerReservation {
     tex::AccessState         final;
     Arc<dyn<rstd::any::Any>> owner;
     tex::Serial              identity;
-    bool                     active { true };
-    bool                     uncertain {};
+    Atomic<bool>              active { true };
+    Atomic<bool>              uncertain {};
     ProducerReservation(DeviceSession s, ProducerWriteDesc desc, ProducerTarget value,
                         tex::Serial id)
         : session(rstd::move(s)),
@@ -420,21 +428,20 @@ struct ProducerReservation {
           owner(rstd::move(desc.owner)),
           identity(id) {}
     ~ProducerReservation() {
-        if (uncertain) {
+        if (uncertain.load(Ordering::Acquire)) {
             auto result = session.wait_idle();
             if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
                 rstd::panic("cannot retire uncertain texture producer");
         }
         release();
     }
-    void release_locked() {
-        if (active && tex::BackendAccess::Storage(view.texture())->recording == identity)
-            tex::BackendAccess::Storage(view.texture())->recording = 0;
-        active = false;
+    void release_locked(tex::StorageAccess& access) const {
+        if (active.exchange(false, Ordering::Relaxed) && access.recording == identity)
+            access.recording = 0;
     }
-    void release() {
-        auto lock = tex::BackendAccess::Lock(view.texture());
-        release_locked();
+    void release() const {
+        auto access = tex::BackendAccess::Lock(view.texture());
+        release_locked(*access);
     }
 };
 class TextureContext;
@@ -452,18 +459,19 @@ public:
     bool active() const {
         if (! reservation_) return false;
         auto lock = tex::BackendAccess::Lock(reservation_->view.texture());
-        return reservation_->active;
+        return reservation_->active.load(Ordering::Relaxed);
     }
     void cancel() {
         if (reservation_) reservation_->release();
     }
     // Use this instead of cancellation if the producer may have submitted work.
     void uncertain() {
-        if (! active()) return;
-        auto lock               = tex::BackendAccess::Lock(reservation_->view.texture());
-        reservation_->uncertain = true;
+        if (! reservation_) return;
+        auto lock = tex::BackendAccess::Lock(reservation_->view.texture());
+        if (! reservation_->active.load(Ordering::Relaxed)) return;
+        reservation_->uncertain.store(true, Ordering::Release);
         auto backing = tex::BackendAccess::Storage(reservation_->view.texture())->backing.deref();
-        rstd::any::downcast_ref<NativeTexture>(backing).unwrap()->tracking->mark_uncertain();
+        rstd::any::downcast_ref<NativeTexture>(backing).unwrap()->mark_uncertain();
     }
 };
 struct NativeSubmission {
@@ -546,24 +554,23 @@ inline auto dependency_wait(const DeviceSession& session, const tex::SubmissionT
 }
 struct TextureReadReservation {
     tex::TextureRef texture;
-    bool            active { true };
+    Atomic<bool>     active { true };
     bool            native_only;
-    TextureReadReservation(tex::TextureRef value, bool native, tex::StorageState& storage)
+    TextureReadReservation(tex::TextureRef value, bool native, tex::StorageAccess& storage)
         : texture(rstd::move(value)), native_only(native) {
         ++storage.prepared_reads;
         if (native_only) ++storage.prepared_native_reads;
     }
     ~TextureReadReservation() { release(); }
-    void release_locked(tex::StorageState& storage) {
-        if (active) {
+    void release_locked(tex::StorageAccess& storage) const {
+        if (active.exchange(false, Ordering::Relaxed)) {
             --storage.prepared_reads;
             if (native_only) --storage.prepared_native_reads;
-            active = false;
         }
     }
-    void release() {
-        auto lock = tex::BackendAccess::Lock(texture);
-        release_locked(*tex::BackendAccess::Storage(texture));
+    void release() const {
+        auto access = tex::BackendAccess::Lock(texture);
+        release_locked(*access);
     }
 };
 inline auto reserve_texture_read(const DeviceSession& session, const tex::TextureViewRef& view)
@@ -576,20 +583,20 @@ inline auto reserve_texture_read(const DeviceSession& session, const tex::Textur
     if (native.is_err()) return Err(native.unwrap_err());
     if (rstd::any::downcast_ref<NativeView>(tex::BackendAccess::View(view)).is_none())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    auto  lock    = tex::BackendAccess::Lock(view.texture());
-    auto& storage = *tex::BackendAccess::Storage(view.texture());
-    if (! tex::BackendAccess::Permits(view, false))
+    auto access = tex::BackendAccess::Lock(view.texture());
+    if (! tex::BackendAccess::Permits(view, *access, false))
         return Err(tex::Error { tex::ErrorKind::Invalid });
-    if (storage.recording) return Err(tex::Error { tex::ErrorKind::Busy });
-    if ((**native).tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
+    if (access->recording) return Err(tex::Error { tex::ErrorKind::Busy });
+    if ((**native).is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
     const auto range = view.description().range;
+    const auto mip_levels = view.texture().description().mip_levels;
     for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
          ++layer)
         for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip)
-            if (storage.states[usize(layer * storage.desc.mip_levels + mip)].access ==
+            if (access->states[usize(layer * mip_levels + mip)].access ==
                 tex::Access::Undefined)
                 return Err(tex::Error { tex::ErrorKind::Invalid });
-    return Ok(Arc<TextureReadReservation>::make(view.texture(), false, storage));
+    return Ok(Arc<TextureReadReservation>::make(view.texture(), false, *access));
 }
 auto import_dependency(const DeviceSession& session, VkSemaphore semaphore, tex::Serial value,
                        Arc<dyn<rstd::any::Any>> owner) -> Result<tex::SubmissionToken, tex::Error>;
@@ -627,13 +634,15 @@ inline auto prepare_texture_read(const DeviceSession& session, tex::TextureViewR
     if (handle.is_err()) return Err(handle.unwrap_err());
     const auto& desc    = view.texture().description();
     auto        lock    = tex::BackendAccess::Lock(view.texture());
-    auto&       storage = *tex::BackendAccess::Storage(view.texture());
-    if (! tex::BackendAccess::Permits(view, false))
+    auto&       storage = *lock;
+    if (! tex::BackendAccess::Permits(view, storage, false))
         return Err(tex::Error { tex::ErrorKind::Invalid });
-    auto native_state = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref());
-    if (native_state.is_none()) return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    if ((**native_state).tracking->is_uncertain())
+    auto native = rstd::any::downcast_ref<NativeTexture>(
+        tex::BackendAccess::Storage(view.texture())->backing.deref());
+    if (native.is_none()) return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
+    if ((**native).is_uncertain())
         return Err(tex::Error { tex::ErrorKind::Closed });
+    const auto& tracked = native_states(storage).states;
     auto range = view.description().range;
     // Native reads commit last_use individually; a new preparation must observe that commit.
     if (storage.recording || storage.prepared_native_reads)
@@ -643,11 +652,10 @@ inline auto prepare_texture_read(const DeviceSession& session, tex::TextureViewR
         for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip)
             if (storage.states[usize(layer * desc.mip_levels + mip)].access !=
                     tex::Access::Sampled ||
-                (**native_state).tracking->states[usize(layer * desc.mip_levels + mip)].layout !=
+                tracked[usize(layer * desc.mip_levels + mip)].layout !=
                     native_access({ tex::Access::Sampled, stages }, range.aspect).layout ||
-                (**native_state)
-                        .tracking->states[usize(layer * desc.mip_levels + mip)]
-                        .queue_family != session.device().graphics_queue().family_index)
+                tracked[usize(layer * desc.mip_levels + mip)].queue_family !=
+                    session.device().graphics_queue().family_index)
                 return Err(tex::Error { tex::ErrorKind::Invalid });
     auto dependency  = storage.last_use.valid() ? storage.last_use : storage.last_write;
     auto reservation = Arc<TextureReadReservation>::make(view.texture(), true, storage);
@@ -661,22 +669,24 @@ inline auto commit_texture_read(const TextureRead& read, const tex::SubmissionTo
     -> Result<empty, tex::Error> {
     tex::SubmissionToken retired;
     auto                 lock    = tex::BackendAccess::Lock(read.view.texture());
-    auto&                storage = *tex::BackendAccess::Storage(read.view.texture());
-    if (! completion.valid() || completion.identity().device != storage.identity.device ||
-        completion.identity().epoch != storage.identity.epoch || ! read.reservation->active ||
+    auto&                storage = *lock;
+    const auto id = read.view.texture().identity();
+    if (! completion.valid() || completion.identity().device != id.device ||
+        completion.identity().epoch != id.epoch || ! read.reservation->active.load(Ordering::Relaxed) ||
         storage.recording)
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto range = read.view.description().range;
+    const auto mip_levels = read.view.texture().description().mip_levels;
+    auto& tracked = native_states(storage).states;
     for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
          ++layer)
         for (tex::Count mip = range.first_mip; mip < range.first_mip + range.mip_count; ++mip) {
-            auto& state = storage.states[usize(layer * storage.desc.mip_levels + mip)];
+            const auto index = usize(layer * mip_levels + mip);
+            auto& state = storage.states[index];
             if (state.access != tex::Access::Sampled)
                 return Err(tex::Error { tex::ErrorKind::Invalid });
             state.stages = state.stages | read.stages;
-            auto backend = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref()).unwrap();
-            backend->tracking->states[usize(layer * storage.desc.mip_levels + mip)].stages |=
-                texture_stages(read.stages);
+            tracked[index].stages |= texture_stages(read.stages);
         }
     retired = rstd::exchange(storage.last_use, tex::SubmissionToken(completion));
     read.reservation->release_locked(storage);
@@ -701,9 +711,9 @@ struct NativeSubmissionParticipant {
     template<typename Self, typename = void>
     struct Api {
         using Trait = NativeSubmissionParticipant;
-        void Commit(tex::SubmissionToken token) { rstd::trait_call<0>(this, rstd::move(token)); }
-        void Uncertain() { rstd::trait_call<1>(this); }
-        void Cancel() { rstd::trait_call<2>(this); }
+        void Commit(tex::SubmissionToken token) const { rstd::trait_call<0>(this, rstd::move(token)); }
+        void Uncertain() const { rstd::trait_call<1>(this); }
+        void Cancel() const { rstd::trait_call<2>(this); }
     };
     template<typename T>
     using Funcs = TraitFuncs<&T::Commit, &T::Uncertain, &T::Cancel>;
@@ -721,9 +731,9 @@ class TextureRecording {
     };
     Option<usize> last_texture_;
 
-    auto FindTextureLocked(const tex::StorageState& storage, const NativeTexture& native) const
+    auto FindTextureLocked(tex::StorageAccess& storage) const
         -> Option<usize> {
-        return storage.recording == identity ? Some(usize(native.tracking->recording_slot))
+        return storage.recording == identity ? Some(usize(native_states(storage).recording_slot))
                                              : None();
     }
     bool same_retained_view(const RecordingTexture& entry, const tex::TextureViewRef& view) const {
@@ -768,9 +778,9 @@ public:
         if (! submitted && ! uncertain)
             for (auto& participant : participants) participant->Cancel();
         for (auto& entry : textures) {
-            auto lock = tex::BackendAccess::Lock(entry.texture);
-            if (tex::BackendAccess::Storage(entry.texture)->recording == identity)
-                tex::BackendAccess::Storage(entry.texture)->recording = 0;
+            auto access = tex::BackendAccess::Lock(entry.texture);
+            if (access->recording == identity)
+                access->recording = 0;
         }
         if (command)
             signal->session.device().handle().Dispatch().vkFreeCommandBuffers(
@@ -834,14 +844,14 @@ private:
         }
         if (! index) {
             auto  lock    = tex::BackendAccess::Lock(texture);
-            auto& storage = *tex::BackendAccess::Storage(texture);
-            if (native.tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
+            auto& storage = *lock;
+            if (native.is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
             if (storage.recording && storage.recording != identity)
                 return Err(tex::Error { tex::ErrorKind::Busy });
-            index     = FindTextureLocked(storage, native);
+            index     = FindTextureLocked(storage);
             same_view = index && same_retained_view(textures[*index], use.view);
             if (! same_view || (write && ! textures[*index].last_view_can_write)) {
-                auto allowed = tex::BackendAccess::CheckAccessLocked(use.view, write);
+                auto allowed = tex::BackendAccess::CheckAccessLocked(use.view, storage, write);
                 if (allowed.is_err()) return Err(allowed.unwrap_err());
                 if (storage.prepared_reads && (write || storage.prepared_native_reads))
                     return Err(tex::Error { tex::ErrorKind::Busy });
@@ -853,9 +863,9 @@ private:
                 textures.push(RecordingTexture {
                     texture,
                     SmallVec<tex::AccessState, 1>::from_slice(storage.states.as_slice()),
-                    SmallVec<NativeAccess, 1>::from_slice(native.tracking->states.as_slice()),
+                    SmallVec<NativeAccess, 1>::from_slice(native_states(storage).states.as_slice()),
                     None() });
-                native.tracking->recording_slot = *index;
+                native_states(storage).recording_slot = *index;
                 storage.recording = identity;
                 auto dependency = storage.last_use.valid() ? storage.last_use : storage.last_write;
                 if (dependency.valid())
@@ -997,11 +1007,11 @@ public:
         Option<usize> index;
         {
             auto lock = tex::BackendAccess::Lock(texture);
-            const auto& storage = *tex::BackendAccess::Storage(texture);
-            if (! tex::BackendAccess::Permits(view, true))
+            if (! tex::BackendAccess::Permits(view, *lock, true))
                 return Err(tex::Error { tex::ErrorKind::Invalid });
-            auto native = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref());
-            if (native) index = FindTextureLocked(storage, **native);
+            auto native = rstd::any::downcast_ref<NativeTexture>(
+                tex::BackendAccess::Storage(texture)->backing.deref());
+            if (native) index = FindTextureLocked(*lock);
         }
         if (! index) return Err(tex::Error { tex::ErrorKind::Invalid });
         auto&      entry = textures[*index];
@@ -1102,7 +1112,7 @@ struct NativeQueueSubmit {
     template<typename Self, typename = void>
     struct Api {
         using Trait = NativeQueueSubmit;
-        auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) -> VkResult {
+        auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
             return rstd::trait_call<0>(this, queue, info, fence);
         }
     };
@@ -1196,9 +1206,8 @@ inline auto texture_recorded_in(tex::Submission& work, const DeviceSession& sess
     auto identity = view.texture().identity();
     if (identity.device != session.epoch() || identity.epoch != session.epoch())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    auto lock = tex::BackendAccess::Lock(view.texture());
-    return Ok(tex::BackendAccess::Storage(view.texture())->recording ==
-              recording.unwrap()->identity);
+    auto access = tex::BackendAccess::Lock(view.texture());
+    return Ok(access->recording == recording.unwrap()->identity);
 }
 inline auto native_recording(tex::Submission& work, const DeviceSession& session)
     -> Result<VkCommandBuffer, tex::Error> {
@@ -1250,7 +1259,7 @@ inline auto attach_prepared_texture_read(TextureRecording&                  reco
             break;
         }
     auto lock = tex::BackendAccess::Lock(reservation->texture);
-    if (! reservation->active) return Err(tex::Error { tex::ErrorKind::Stale });
+    if (! reservation->active.load(Ordering::Relaxed)) return Err(tex::Error { tex::ErrorKind::Stale });
     if (! known) attached.push(reservation.clone());
     return Ok(empty {});
 }
@@ -1696,18 +1705,19 @@ auto TextureContext::create_on_queue(DeviceSession session, QueueParameters sele
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     info.pNext                     = &type;
-    auto&                   device = signal->session.device().handle();
+    auto initialized = signal.get_mut().unwrap();
+    auto&                   device = initialized->session.device().handle();
     VkCommandPoolCreateInfo pool_info { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
     pool_info.flags =
         VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pool_info.queueFamilyIndex = selected.family_index;
-    auto pool_result           = device.CreateCommandPool(pool_info, signal->pool);
+    auto pool_result           = device.CreateCommandPool(pool_info, initialized->pool);
     if (pool_result != VK_SUCCESS) return Err(texture_error(pool_result));
-    auto result = device.CreateSemaphore(info, signal->semaphore);
+    auto result = device.CreateSemaphore(info, initialized->semaphore);
     if (result != VK_SUCCESS) return Err(texture_error(result));
-    signal->counter = device.Dispatch().vkGetSemaphoreCounterValueKHR;
-    signal->wait    = device.Dispatch().vkWaitSemaphoresKHR;
-    if (! signal->counter || ! signal->wait)
+    initialized->counter = device.Dispatch().vkGetSemaphoreCounterValueKHR;
+    initialized->wait    = device.Dispatch().vkWaitSemaphoresKHR;
+    if (! initialized->counter || ! initialized->wait)
         return Err(
             tex::Error { tex::ErrorKind::Unsupported,
                          0,
@@ -1717,8 +1727,8 @@ auto TextureContext::create_on_queue(DeviceSession session, QueueParameters sele
                                  "timeline dispatch effective-api={} enabled={} counter={} wait={}",
                                  device.Dispatch().capabilities.api_version,
                                  device.Dispatch().capabilities.timeline_semaphore,
-                                 bool(signal->counter),
-                                 bool(signal->wait))) }) });
+                                 bool(initialized->counter),
+                                 bool(initialized->wait))) }) });
     return Ok(TextureContext(rstd::move(signal), rstd::move(submitter)));
 }
 auto TextureContext::QuerySupport(const tex::TextureDesc& desc) const -> Result<empty, tex::Error> {
@@ -1802,23 +1812,13 @@ auto TextureContext::CreateTexture(const tex::TextureDesc& desc)
         return Err(tex::Error::from_backend(
             { "allocate texture image"_Str, BackendCause::Memory(error) }));
     }
-    auto image = allocation.unwrap();
-    auto owner = Arc<dyn<rstd::any::Any>>::make(NativeTexture(session(), rstd::move(image)));
-    tex::TextureRef texture(next_texture_identity(session()), desc, rstd::move(owner));
-    auto            native = rstd::any::downcast_ref<NativeTexture>(
-                                 tex::BackendAccess::Storage(texture)->backing.deref())
-                                 .unwrap();
-    const auto subresources = desc.layers * desc.mip_levels;
-    auto&      states       = native->tracking->states;
-    states                  = SmallVec<NativeAccess, 1>::with_capacity(usize(subresources));
-    for (tex::Count i = 0; i < subresources; ++i)
-        states.push(NativeAccess { VK_IMAGE_LAYOUT_UNDEFINED,
-                                   0,
-                                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                   VK_QUEUE_FAMILY_IGNORED });
-    tex::BackendAccess::Storage(texture)->status = Some(Arc<dyn<tex::ResourceStatus>>::make(
-        TextureDeviceStatus { session(), native->tracking.clone() }));
-    return Ok(rstd::move(texture));
+    auto owner = Arc<dyn<rstd::any::Any>>::try_emplace_in<NativeTexture>(
+        rstd::alloc::Global {}, session(), allocation.unwrap()).unwrap();
+    auto status = Arc<dyn<tex::ResourceStatus>>::make(TextureDeviceStatus { session(), owner.clone() });
+    auto tracking = Box<dyn<rstd::any::Any>>::make(
+        NativeTextureStates(desc.layers * desc.mip_levels, NativeAccess {}));
+    return Ok(tex::BackendAccess::CreateTexture(next_texture_identity(session()), desc, rstd::move(owner),
+                                                rstd::move(status), {}, rstd::move(tracking)));
 }
 auto TextureContext::CreateView(const tex::TextureRef& texture, tex::ViewDesc desc)
     -> Result<tex::TextureViewRef, tex::Error> {
@@ -1956,15 +1956,6 @@ auto TextureContext::ImportTexture(TextureImport desc) -> Result<tex::TextureRef
         return Err(tex::Error { tex::ErrorKind::Invalid });
     if (desc.ready.valid() && dependency_wait(session(), desc.ready, desc.initial.stages).is_err())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    auto owner = Arc<dyn<rstd::any::Any>>::make(
-        NativeTexture(session(), desc.image, rstd::move(desc.owner)));
-    tex::TextureRef texture(next_texture_identity(session()), desc.description, rstd::move(owner));
-    for (auto& state : tex::BackendAccess::Storage(texture)->states) state = desc.initial;
-    auto native = rstd::any::downcast_ref<NativeTexture>(
-                      tex::BackendAccess::Storage(texture)->backing.deref())
-                      .unwrap();
-    tex::BackendAccess::Storage(texture)->status = Some(Arc<dyn<tex::ResourceStatus>>::make(
-        TextureDeviceStatus { session(), native->tracking.clone() }));
     auto initial =
         desc.native_initial.is_some()
             ? *desc.native_initial
@@ -1972,13 +1963,19 @@ auto TextureContext::ImportTexture(TextureImport desc) -> Result<tex::TextureRef
     initial.queue_family = desc.queue_family;
     if (initial.layout == VK_IMAGE_LAYOUT_UNDEFINED || ! initial.stages)
         return Err(tex::Error { tex::ErrorKind::Invalid });
-    const auto subresources = desc.description.layers * desc.description.mip_levels;
-    auto&      states       = native->tracking->states;
-    states                  = SmallVec<NativeAccess, 1>::with_capacity(usize(subresources));
-    for (tex::Count i = 0; i < subresources; ++i) states.push(NativeAccess(initial));
-    tex::BackendAccess::Storage(texture)->last_write       = desc.ready;
-    tex::BackendAccess::Storage(texture)->content_revision = 1;
-    tex::BackendAccess::Storage(texture)->last_use         = desc.ready;
+    auto owner = Arc<dyn<rstd::any::Any>>::try_emplace_in<NativeTexture>(
+        rstd::alloc::Global {}, session(), desc.image, rstd::move(desc.owner)).unwrap();
+    auto status = Arc<dyn<tex::ResourceStatus>>::make(TextureDeviceStatus { session(), owner.clone() });
+    auto tracking = Box<dyn<rstd::any::Any>>::make(
+        NativeTextureStates(desc.description.layers * desc.description.mip_levels, initial));
+    auto texture = tex::BackendAccess::CreateTexture(next_texture_identity(session()), desc.description,
+        rstd::move(owner), rstd::move(status), desc.initial, rstd::move(tracking));
+    {
+        auto access = tex::BackendAccess::Lock(texture);
+        access->last_write       = desc.ready;
+        access->content_revision = 1;
+        access->last_use         = desc.ready;
+    }
     return Ok(rstd::move(texture));
 }
 auto TextureContext::AttachWait(tex::Submission& work, NativeSemaphoreWait wait)
@@ -2060,16 +2057,16 @@ auto TextureContext::BeginProducerWrite(ProducerWriteDesc desc)
     if (image.is_err()) return Err(image.unwrap_err());
     if (view.is_err()) return Err(view.unwrap_err());
     auto  lock    = tex::BackendAccess::Lock(texture);
-    auto& storage = *tex::BackendAccess::Storage(texture);
-    auto  writable = tex::BackendAccess::CheckAccessLocked(desc.view, true);
+    auto& storage = *lock;
+    auto  writable = tex::BackendAccess::CheckAccessLocked(desc.view, storage, true);
     if (writable.is_err()) return Err(writable.unwrap_err());
     if (storage.recording || storage.prepared_reads)
         return Err(tex::Error { tex::ErrorKind::Busy });
-    auto backend = rstd::any::downcast_ref<NativeTexture>(storage.backing.deref()).unwrap();
-    if (backend->tracking->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
+    auto backend = rstd::any::downcast_ref<NativeTexture>(
+        tex::BackendAccess::Storage(texture)->backing.deref()).unwrap();
+    if (backend->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
     auto initial =
-        backend->tracking
-            ->states[usize(range.first_layer * description.mip_levels + range.first_mip)];
+        native_states(storage).states[usize(range.first_layer * description.mip_levels + range.first_mip)];
     auto expected = native_access(desc.final, range.aspect);
     auto final    = desc.native_final.is_some() ? *desc.native_final : expected;
     if (final.layout != expected.layout || ! final.stages)
@@ -2096,7 +2093,7 @@ auto TextureContext::BeginProducerWrite(ProducerWriteDesc desc)
 }
 auto TextureContext::CommitProducerWrite(ProducerWrite& write, tex::SubmissionToken completion)
     -> Result<empty, tex::Error> {
-    if (! write.active() || write.reservation_->uncertain)
+    if (! write.active() || write.reservation_->uncertain.load(Ordering::Acquire))
         return Err(tex::Error { tex::ErrorKind::Invalid });
     auto& reservation = *write.reservation_;
     if (reservation.session.epoch() != session().epoch()) {
@@ -2110,25 +2107,24 @@ auto TextureContext::CommitProducerWrite(ProducerWrite& write, tex::SubmissionTo
     }
     tex::SubmissionToken retired_use, retired_write;
     auto                 lock    = tex::BackendAccess::Lock(reservation.view.texture());
-    auto&                storage = *tex::BackendAccess::Storage(reservation.view.texture());
+    auto&                storage = *lock;
     if (storage.recording != reservation.identity) {
-        reservation.uncertain = true;
-        rstd::any::downcast_ref<NativeTexture>(storage.backing.deref())
+        reservation.uncertain.store(true, Ordering::Release);
+        rstd::any::downcast_ref<NativeTexture>(
+            tex::BackendAccess::Storage(reservation.view.texture())->backing.deref())
             .unwrap()
-            ->tracking->mark_uncertain();
+            ->mark_uncertain();
         return Err(tex::Error { tex::ErrorKind::Stale });
     }
     auto range = reservation.view.description().range;
-    auto index = usize(range.first_layer * storage.desc.mip_levels + range.first_mip);
+    auto index = usize(range.first_layer * reservation.view.texture().description().mip_levels + range.first_mip);
     producers_.push(ProducerPending { write.reservation_.clone(), completion });
     storage.states[index] = reservation.final;
-    rstd::any::downcast_ref<NativeTexture>(storage.backing.deref())
-        .unwrap()
-        ->tracking->states[index] = reservation.target.final;
+    native_states(storage).states[index] = reservation.target.final;
     retired_write = rstd::exchange(storage.last_write, tex::SubmissionToken(completion));
     ++storage.content_revision;
     retired_use = rstd::exchange(storage.last_use, tex::SubmissionToken(completion));
-    reservation.release_locked();
+    reservation.release_locked(storage);
     return Ok(empty {});
 }
 auto TextureContext::Begin() -> Result<tex::Submission, tex::Error> {
@@ -2237,14 +2233,17 @@ auto TextureContext::Submit(tex::Submission work) -> Result<tex::SubmissionToken
     info.commandBufferCount   = 1;
     info.pCommandBuffers      = &recording.command;
     auto completion_fence     = Arc<SubmissionFence>::make(session());
-    if (recording.fence.is_some()) {
-        completion_fence->borrowed = recording.fence->fence;
-        completion_fence->owner    = Some(recording.fence->owner.clone());
-    } else {
-        VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-        auto              created = session().observe_result(
-            session().device().handle().CreateFence(fence_info, completion_fence->owned));
-        if (created != VK_SUCCESS) return Err(texture_error(created));
+    {
+        auto initialized = completion_fence.get_mut().unwrap();
+        if (recording.fence.is_some()) {
+            initialized->borrowed = recording.fence->fence;
+            initialized->owner    = Some(recording.fence->owner.clone());
+        } else {
+            VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+            auto              created = session().observe_result(
+                session().device().handle().CreateFence(fence_info, initialized->owned));
+            if (created != VK_SUCCESS) return Err(texture_error(created));
+        }
     }
     recording.completion_fence = Some(completion_fence.clone());
     tex::SubmissionToken token(Arc<dyn<tex::Dependency>>::make(
@@ -2267,7 +2266,7 @@ auto TextureContext::Submit(tex::Submission work) -> Result<tex::SubmissionToken
             rstd::any::downcast_ref<NativeTexture>(
                 tex::BackendAccess::Storage(entry.texture)->backing.deref())
                 .unwrap()
-                ->tracking->mark_uncertain();
+                ->mark_uncertain();
         pending_.push(rstd::move(work));
         pending_values_.push(tex::Serial(serial));
         return Err(texture_error(result));
@@ -2280,10 +2279,9 @@ auto TextureContext::Submit(tex::Submission work) -> Result<tex::SubmissionToken
     for (auto& entry : recording.textures) {
         tex::SubmissionToken retired_write, retired_use;
         auto                 lock  = tex::BackendAccess::Lock(entry.texture);
-        auto&                state = *tex::BackendAccess::Storage(entry.texture);
+        auto&                state = *lock;
         state.states               = rstd::move(entry.states);
-        rstd::any::downcast_ref<NativeTexture>(state.backing.deref()).unwrap()->tracking->states =
-            rstd::move(entry.native_states);
+        native_states(state).states = rstd::move(entry.native_states);
         state.recording = 0;
         if (entry.written) {
             retired_write = rstd::exchange(state.last_write, tex::SubmissionToken(token));

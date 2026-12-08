@@ -187,7 +187,7 @@ void compute_output(DeviceSession session, QueueParameters compute, QueueParamet
                     bool direct = false) {
     auto queue     = TextureContext::create(session).unwrap();
     auto assets    = rstd::sync::Arc<ComputeAssets>::make(session);
-    assets->direct = direct;
+    assets.get_mut().unwrap()->direct = direct;
     tex::TextureDesc desc;
     desc.extent = { 4, 4 };
     desc.usage  = tex::Usage::ColorAttachment | tex::Usage::Sampled | tex::Usage::TransferSource;

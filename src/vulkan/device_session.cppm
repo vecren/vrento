@@ -91,15 +91,20 @@ struct GpuMemoryUsage {
 };
 
 class DeviceSession {
+    // The registries are only accessed by their graphics owner.
+    struct GraphicsOwner {
+        mutable GraphicsResources resources;
+    };
     struct State {
         rstd::uint64_t                    epoch {};
-        unsigned                          errors {};
-        Option<Box<dyn<SurfaceLifetime>>> native_surface;
+        Atomic<u32>                       errors {};
+        // Surface changes require retirement of the previous presentation users.
+        mutable Option<Box<dyn<SurfaceLifetime>>> native_surface;
         Option<Box<vvk::HostAllocator>>    host_allocator;
         Instance                          instance;
         vvk::DebugUtilsMessenger          debug;
         Device                            device;
-        GraphicsResources                 graphics;
+        GraphicsOwner                     graphics;
         rstd::sync::Mutex<empty>          queue_access;
         ~State() {
             if (device.handle()) (void)device.handle().WaitIdle();
@@ -108,12 +113,12 @@ class DeviceSession {
         validation(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
                    const VkDebugUtilsMessengerCallbackDataEXT*, void* user) {
             if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
-                __atomic_fetch_add(&static_cast<State*>(user)->errors, 1u, __ATOMIC_RELAXED);
+                static_cast<State*>(user)->errors.fetch_add(u32(1), Ordering::Relaxed);
             return VK_FALSE;
         }
     };
     rstd::sync::Arc<State> state_;
-    Option<rstd::sync::Arc<GraphicsResources>> graphics_;
+    Option<rstd::sync::Arc<GraphicsOwner>> graphics_;
     explicit DeviceSession(rstd::sync::Arc<State> state): state_(rstd::move(state)) {}
 
 public:
@@ -156,7 +161,8 @@ public:
             (! options.physical_device_uuid.is_empty() &&
              options.physical_device_uuid.len() != usize(VK_UUID_SIZE)))
             return Err(DeviceSessionError { DeviceSessionStage::Invalid });
-        auto          state = rstd::sync::Arc<State>::make();
+        auto owner = rstd::sync::Arc<State>::make();
+        auto state = owner.get_mut().unwrap();
         InstanceLayer layer { true, VALIDATION_LAYER_NAME };
         auto layers   = options.validation ? slice<InstanceLayer>::from_raw_parts(&layer, usize(1))
                                            : slice<InstanceLayer> {};
@@ -245,13 +251,13 @@ public:
         static rstd::uint64_t next_epoch = 1;
         state->epoch                     = __atomic_fetch_add(&next_epoch, 1, __ATOMIC_RELAXED);
         if (! state->epoch) rstd::panic("device session identity exhausted");
-        auto cache = state->graphics.pipelines.driver_cache().initialize(
+        auto cache = state->graphics.resources.pipelines.driver_cache().initialize(
             state->device, options.pipeline_cache_data);
         if (cache.is_err())
             return Err(DeviceSessionError { DeviceSessionStage::Device,
                                             cache.as_ref().unwrap_err().native,
                                             cache.unwrap_err().cause });
-        return Ok(DeviceSession(rstd::move(state)));
+        return Ok(DeviceSession(rstd::move(owner)));
     }
     auto valid() const -> bool { return bool(state_); }
     auto lost() const -> bool { return valid() && state_->device.lost(); }
@@ -301,14 +307,16 @@ public:
         return observe_result(device().handle().WaitIdle());
     }
     auto device() const -> const Device& { return state_->device; }
-    auto graphics_resources() const -> GraphicsResources& { return graphics_ ? **graphics_ : state_->graphics; }
+    auto graphics_resources() const -> GraphicsResources& {
+        return (graphics_ ? **graphics_ : state_->graphics).resources;
+    }
     // Each registry remains thread-confined; the device, textures and queue guard remain shared.
     auto with_isolated_graphics() const -> Result<DeviceSession, DeviceSessionError> {
         if (! valid()) return Err(DeviceSessionError { DeviceSessionStage::Invalid });
         if (lost()) return Err(DeviceSessionError { DeviceSessionStage::Lost, VK_ERROR_DEVICE_LOST });
         DeviceSession copy(state_.clone());
-        copy.graphics_ = Some(rstd::sync::Arc<GraphicsResources>::make());
-        auto initialized = (*copy.graphics_)->pipelines.driver_cache().initialize(device(), {});
+        copy.graphics_ = Some(rstd::sync::Arc<GraphicsOwner>::make());
+        auto initialized = copy.graphics_resources().pipelines.driver_cache().initialize(device(), {});
         if (initialized.is_err())
             return Err(DeviceSessionError { DeviceSessionStage::Device,
                                             initialized.as_ref().unwrap_err().native,
@@ -322,15 +330,15 @@ public:
     // The surface owner must first retire every swapchain and presentation user.
     void release_surface() {
         if (! valid()) return;
-        state_->device.releaseSwapchain();
-        state_->instance.setSurface(VK_NULL_HANDLE);
+        state_->device.clear_swapchain();
+        state_->instance.replace_surface(VK_NULL_HANDLE);
         // Shared sessions retain the native window after swapchain retirement.
     }
     // The caller must retire every swapchain and presentation user first.
     void detach_surface() {
         if (! valid()) return;
-        state_->device.releaseSwapchain();
-        state_->instance.setSurface(VK_NULL_HANDLE);
+        state_->device.clear_swapchain();
+        state_->instance.replace_surface(VK_NULL_HANDLE);
         state_->native_surface = None();
     }
     auto attach_surface(mut_ref<dyn<SessionSurfaceFactory>> factory, VkExtent2D extent,
@@ -349,13 +357,13 @@ public:
         auto native = created.unwrap();
         if (! native.handle) return Err(DeviceSessionError { DeviceSessionStage::Surface });
         state_->native_surface = Some(rstd::move(native.lifetime));
-        state_->instance.setSurface(native.handle);
+        state_->instance.replace_surface(native.handle);
         bool supported {};
         auto result = observe_result(state_->device.gpu().GetSurfaceSupportKHR(
             state_->device.present_queue().family_index, native.handle, supported));
         if (result == VK_SUCCESS && supported)
             result = observe_result(
-                state_->device.recreateSwapchainResult(native.handle, extent, options));
+                state_->device.replace_swapchain(native.handle, extent, options));
         else if (result == VK_SUCCESS)
             result = VK_ERROR_FEATURE_NOT_PRESENT;
         if (result != VK_SUCCESS) {
@@ -368,7 +376,7 @@ public:
         return Ok(empty {});
     }
     auto validation_errors() const -> unsigned {
-        return __atomic_load_n(&state_->errors, __ATOMIC_RELAXED);
+        return state_->errors.load(Ordering::Relaxed).to_primitive();
     }
     auto surface_extent(VkExtent2D requested) const -> Result<VkExtent2D, DeviceSessionError> {
         if (lost())
@@ -392,7 +400,7 @@ public:
         if (! valid() || ! has_surface() || ! extent.width || ! extent.height)
             return Err(DeviceSessionError { DeviceSessionStage::Invalid });
         auto result = observe_result(
-            state_->device.recreateSwapchainResult(*state_->instance.surface(), extent, options));
+            state_->device.replace_swapchain(*state_->instance.surface(), extent, options));
         if (result != VK_SUCCESS)
             return Err(DeviceSessionError { result == VK_ERROR_DEVICE_LOST
                                                 ? DeviceSessionStage::Lost

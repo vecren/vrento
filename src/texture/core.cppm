@@ -316,28 +316,36 @@ struct AccessState {
     Access access { Access::Undefined };
     Stages stages { Stages::None };
 };
-// Mutable access state is guarded independently for each texture.
-struct StorageState {
-    rstd::sync::Mutex<empty>         mutex;
-    Identity                         identity;
-    TextureDesc                      desc;
-    Arc<dyn<rstd::any::Any>>         backing;
+struct StorageAccess {
     SmallVec<AccessState, 1>         states;
-    Option<Arc<dyn<ResourceStatus>>> status;
+    Option<Box<dyn<rstd::any::Any>>> backend;
     Serial                           recording {}, pool {}, writer {}, version {};
     Serial                           content_revision {};
     Count                            published_reads {};
     Count                            prepared_reads {};
     Count                            prepared_native_reads {};
     SubmissionToken                  last_write, last_use;
-    StorageState(Identity id, TextureDesc d, Arc<dyn<rstd::any::Any>> owner)
-        : identity(id), desc(d), backing(rstd::move(owner)) {
+    StorageAccess(TextureDesc desc, AccessState initial, Option<Box<dyn<rstd::any::Any>>> native)
+        : backend(rstd::move(native)) {
         // TextureRef can be constructed with an unchecked descriptor.
         if (desc.mip_levels && desc.layers <= ~Count {} / desc.mip_levels)
             states = SmallVec<AccessState, 1>::with_capacity(usize(desc.layers * desc.mip_levels));
         for (Count layer = 0; layer < desc.layers; ++layer)
-            for (Count mip = 0; mip < desc.mip_levels; ++mip) states.push(AccessState {});
+            for (Count mip = 0; mip < desc.mip_levels; ++mip) states.push(AccessState(initial));
     }
+};
+struct StorageState {
+    Identity                         identity;
+    TextureDesc                      desc;
+    Arc<dyn<rstd::any::Any>>         backing;
+    Option<Arc<dyn<ResourceStatus>>> status;
+    rstd::sync::Mutex<StorageAccess> access;
+
+    StorageState(Identity id, TextureDesc d, Arc<dyn<rstd::any::Any>> owner,
+                 Option<Arc<dyn<ResourceStatus>>> status = {}, AccessState initial = {},
+                 Option<Box<dyn<rstd::any::Any>>> native = {})
+        : identity(id), desc(d), backing(rstd::move(owner)), status(rstd::move(status)),
+          access(d, initial, rstd::move(native)) {}
 };
 class TexturePool;
 class TextureViewRef;
@@ -373,12 +381,12 @@ public:
         return (*state_)->status.is_some() ? (*(*state_)->status)->Check() : Ok(empty {});
     }
     auto ready() const -> SubmissionToken {
-        auto lock = (*state_)->mutex.lock().unwrap();
-        return (*state_)->last_write;
+        auto access = (*state_)->access.lock().unwrap();
+        return access->last_write;
     }
     auto content_revision() const -> Serial {
-        auto lock = (*state_)->mutex.lock().unwrap();
-        return (*state_)->content_revision;
+        auto access = (*state_)->access.lock().unwrap();
+        return access->content_revision;
     }
 
 private:
@@ -445,21 +453,19 @@ public:
     auto description() const -> const ViewDesc& { return (*state_)->desc; }
     auto check_access(bool write) const -> Result<empty, Error> {
         if (! valid()) return Err(Error { ErrorKind::Invalid });
-        auto& storage = *texture().backend_state();
-        auto  lock    = storage.mutex.lock().unwrap();
-        return check_access_locked(storage, write);
+        auto access = texture().backend_state()->access.lock().unwrap();
+        return check_access_locked(*access, write);
     }
     bool permits(bool write) const { return check_access(write).is_ok(); }
     // Pins the published version; conflicting writers return Busy until every copy is released.
     auto share_read() const -> Result<TextureViewRef, Error> {
         if (! valid()) return Err(Error { ErrorKind::Invalid });
-        auto& storage = *texture().backend_state();
-        auto  lock    = storage.mutex.lock().unwrap();
-        if (! permits_locked(storage, false) || permission_ == Permission::Write)
+        auto access = texture().backend_state()->access.lock().unwrap();
+        if (! permits_locked(*access, false) || permission_ == Permission::Write)
             return Err(Error { ErrorKind::Invalid });
-        if (storage.recording) return Err(Error { ErrorKind::Busy });
+        if (access->recording) return Err(Error { ErrorKind::Busy });
         auto result = TextureViewRef(*this);
-        ++storage.published_reads;
+        ++access->published_reads;
         result.pin_ = Some(Arc<dyn<rstd::any::Any>>::make(ReadLease { texture(), pin_.clone() }));
         result.permission_ = Permission::Read;
         return Ok(rstd::move(result));
@@ -475,19 +481,18 @@ private:
         ReadLease(ReadLease&&)      = default;
         ~ReadLease() {
             if (! texture.valid()) return;
-            auto& storage = *texture.backend_state();
-            auto  lock    = storage.mutex.lock().unwrap();
-            --storage.published_reads;
+            auto access = texture.backend_state()->access.lock().unwrap();
+            --access->published_reads;
         }
     };
-    auto check_access_locked(const StorageState& storage, bool write) const
+    auto check_access_locked(const StorageAccess& storage, bool write) const
         -> Result<empty, Error> {
         if (write && permission_ != Permission::Read && storage.published_reads)
             return Err(Error { ErrorKind::Busy });
         if (! permits_locked(storage, write)) return Err(Error { ErrorKind::Invalid });
         return Ok(empty {});
     }
-    bool permits_locked(const StorageState& storage, bool write) const {
+    bool permits_locked(const StorageAccess& storage, bool write) const {
         if (write && storage.published_reads) return false;
         if (! storage.pool)
             return permission_ == Permission::Ordinary ||
@@ -538,17 +543,26 @@ class Submission;
 struct BackendAccess {
     static void Submitted(Submission& work, const SubmissionToken& token = {});
     static void Uncertain(Submission& work);
+    static auto CreateTexture(Identity id, TextureDesc desc, Arc<dyn<rstd::any::Any>> backing,
+                              Arc<dyn<ResourceStatus>> status, AccessState initial,
+                              Box<dyn<rstd::any::Any>> native) -> TextureRef {
+        TextureRef result;
+        result.state_ = Some(Arc<StorageState>::make(id, desc, rstd::move(backing), Some(rstd::move(status)),
+                                                     initial, Some(rstd::move(native))));
+        return result;
+    }
     static auto Storage(const TextureRef& value) -> const Arc<StorageState>& {
         return value.backend_state();
     }
-    static auto Lock(const TextureRef& value) -> rstd::sync::MutexGuard<empty> {
-        return Storage(value)->mutex.lock().unwrap();
+    static auto Lock(const TextureRef& value) -> rstd::sync::MutexGuard<StorageAccess> {
+        return Storage(value)->access.lock().unwrap();
     }
-    static bool Permits(const TextureViewRef& value, bool write) {
-        return value.permits_locked(*Storage(value.texture()), write);
+    static bool Permits(const TextureViewRef& value, const StorageAccess& access, bool write) {
+        return value.permits_locked(access, write);
     }
-    static auto CheckAccessLocked(const TextureViewRef& value, bool write) -> Result<empty, Error> {
-        return value.check_access_locked(*Storage(value.texture()), write);
+    static auto CheckAccessLocked(const TextureViewRef& value, const StorageAccess& access, bool write)
+        -> Result<empty, Error> {
+        return value.check_access_locked(access, write);
     }
     static auto View(const TextureViewRef& value) -> ref<dyn<rstd::any::Any>> {
         return value.backend();
@@ -774,10 +788,11 @@ struct SubmissionState {
     Option<SubmissionToken> token;
 };
 using SubmissionStatus = SubmissionState::Status;
+using SharedSubmissionState = Arc<rstd::sync::Mutex<SubmissionState>>;
 class SubmissionReceipt {
-    Arc<SubmissionState> state_;
+    SharedSubmissionState state_;
     friend class Submission;
-    explicit SubmissionReceipt(Arc<SubmissionState> state): state_(rstd::move(state)) {}
+    explicit SubmissionReceipt(SharedSubmissionState state): state_(rstd::move(state)) {}
 
 public:
     SubmissionReceipt(const SubmissionReceipt& other): state_(other.state_.clone()) {}
@@ -788,31 +803,38 @@ public:
     SubmissionReceipt(SubmissionReceipt&&)                    = default;
     auto operator=(SubmissionReceipt&&) -> SubmissionReceipt& = default;
     auto status() const -> SubmissionStatus {
-        return state_ ? state_->status : SubmissionStatus::Cancelled;
+        return state_ ? state_->lock().unwrap()->status : SubmissionStatus::Cancelled;
     }
     bool submitted() const { return status() == SubmissionStatus::Submitted; }
     bool cancelled() const { return status() == SubmissionStatus::Cancelled; }
     bool uncertain() const { return status() == SubmissionStatus::Uncertain; }
     auto token() const -> Option<SubmissionToken> {
-        return submitted() && state_->token ? Some(SubmissionToken(*state_->token)) : None();
+        if (! state_) return None();
+        auto state = state_->lock().unwrap();
+        return state->status == SubmissionStatus::Submitted && state->token
+                   ? Some(SubmissionToken(*state->token))
+                   : None();
     }
     bool same(const SubmissionReceipt& other) const {
-        return Arc<SubmissionState>::ptr_eq(state_, other.state_);
+        return SharedSubmissionState::ptr_eq(state_, other.state_);
     }
 };
 class Submission {
     Option<Box<dyn<TextureCommands>>> commands_;
-    Arc<SubmissionState>              state_;
+    SharedSubmissionState             state_;
     friend struct BackendAccess;
     bool valid_ { true };
-    void cancel() {
-        if (valid_ && state_ && state_->status == SubmissionStatus::Recording)
-            state_->status = SubmissionStatus::Cancelled;
+    bool cancel() {
+        if (! valid_ || ! state_) return false;
+        auto state = state_->lock().unwrap();
+        if (state->status != SubmissionStatus::Recording) return false;
+        state->status = SubmissionStatus::Cancelled;
+        return true;
     }
 
 public:
     explicit Submission(Box<dyn<TextureCommands>> commands)
-        : commands_(Some(rstd::move(commands))), state_(Arc<SubmissionState>::make()) {}
+        : commands_(Some(rstd::move(commands))), state_(SharedSubmissionState::make()) {}
     Submission(const Submission&)                    = delete;
     auto operator=(const Submission&) -> Submission& = delete;
     Submission(Submission&& other)
@@ -831,8 +853,7 @@ public:
     ~Submission() { cancel(); }
     bool valid() const { return valid_; }
     void discard() {
-        if (! valid_ || state_->status != SubmissionStatus::Recording) return;
-        cancel();
+        if (! cancel()) return;
         valid_    = false;
         commands_ = None();
     }
@@ -845,11 +866,12 @@ public:
     }
 };
 inline void BackendAccess::Submitted(Submission& work, const SubmissionToken& token) {
-    work.state_->token  = token.valid() ? Some(SubmissionToken(token)) : None();
-    work.state_->status = SubmissionStatus::Submitted;
+    auto state = work.state_->lock().unwrap();
+    state->token  = token.valid() ? Some(SubmissionToken(token)) : None();
+    state->status = SubmissionStatus::Submitted;
 }
 inline void BackendAccess::Uncertain(Submission& work) {
-    work.state_->status = SubmissionStatus::Uncertain;
+    work.state_->lock().unwrap()->status = SubmissionStatus::Uncertain;
 }
 struct SubmissionQueue {
     using Trait                  = SubmissionQueue;

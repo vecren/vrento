@@ -16,6 +16,7 @@ using rstd::cmp::max;
 using rstd::cmp::min;
 using rstd::collections::HashMap;
 using rstd::sync::Arc;
+using rstd::sync::Mutex;
 
 namespace vrento::vulkan
 {
@@ -69,14 +70,15 @@ public:
     static auto Create(const Device& device, VkDeviceSize size)
         -> Result<Arc<BufferPage>, BackendError> {
         auto page        = Arc<BufferPage>::make(device, size);
-        auto initialized = page->Initialize();
+        auto initialized = page.get_mut().unwrap()->Initialize();
         if (initialized.is_err()) return Err(initialized.unwrap_err());
         return Ok(rstd::move(page));
     }
 
     bool TryAllocate(VkDeviceSize size, VkDeviceSize alignment, alloc::RangeId& allocation,
-                     VkDeviceSize& offset) {
-        auto result = m_ranges.allocate(size, alignment);
+                     VkDeviceSize& offset) const {
+        auto ranges = m_ranges.lock().unwrap();
+        auto result = ranges->allocate(size, alignment);
         if (result.is_err()) return false;
         const auto range = result.unwrap_unchecked();
         allocation       = range.id;
@@ -84,12 +86,15 @@ public:
         return true;
     }
 
-    void Release(alloc::RangeId allocation) { (void)m_ranges.deallocate(allocation); }
+    void Release(alloc::RangeId allocation) const {
+        auto ranges = m_ranges.lock().unwrap();
+        (void)ranges->deallocate(allocation);
+    }
 
     VkBuffer     handle() const noexcept { return m_buffer.handle.handle(); }
     VkDevice     device() const noexcept { return *m_device.handle(); }
     VkDeviceSize size() const noexcept { return m_size; }
-    bool         empty() const noexcept { return m_ranges.counters().allocation_count == 0; }
+    bool         empty() const noexcept { return m_ranges.lock().unwrap()->counters().allocation_count == 0; }
 
     BufferPage(const Device& device, VkDeviceSize size)
         : m_device(device), m_size(size), m_ranges(size) {}
@@ -113,7 +118,7 @@ private:
     const Device&             m_device;
     VkDeviceSize              m_size { 0 };
     AllocatedBufferParameters m_buffer;
-    alloc::RangeAllocator<>   m_ranges;
+    Mutex<alloc::RangeAllocator<>> m_ranges;
 };
 
 class UploadBlock {
@@ -121,40 +126,50 @@ public:
     static auto Create(const Device& device, VkDeviceSize size)
         -> Result<Arc<UploadBlock>, BackendError> {
         auto block       = Arc<UploadBlock>::make(device, size);
-        auto initialized = block->Initialize();
+        auto initialized = block.get_mut().unwrap()->Initialize();
         if (initialized.is_err()) return Err(initialized.unwrap_err());
         return Ok(rstd::move(block));
     }
 
-    void Reset() {
-        idle_since        = None();
-        m_cursor          = 0;
-        m_allocated_bytes = 0;
-        m_touched_begin   = m_size;
-        m_touched_end     = 0;
+    void Reset() const {
+        *m_state.lock().unwrap() = State { .touched_begin = m_size };
     }
 
-    bool TryAllocate(VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize& offset) {
-        auto aligned = AlignUp(m_cursor, alignment);
+    bool TryAllocate(VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize& offset) const {
+        auto state   = m_state.lock().unwrap();
+        auto aligned = AlignUp(state->cursor, alignment);
         if (aligned > m_size || size > m_size - aligned) return false;
-        offset   = aligned;
-        m_cursor = aligned + size;
-        m_allocated_bytes += size;
+        offset = aligned;
+        state->cursor = aligned + size;
+        state->allocated_bytes += size;
         return true;
     }
 
-    void Write(VkDeviceSize offset, slice<rstd::uint8_t> data) {
+    void Write(VkDeviceSize offset, slice<rstd::uint8_t> data) const {
+        const auto size = VkDeviceSize(data.len().to_primitive());
+        WriteRows(offset, data, size, 1, size);
+    }
+
+    void WriteRows(VkDeviceSize offset, slice<rstd::uint8_t> data, VkDeviceSize row_bytes,
+                   VkDeviceSize rows, VkDeviceSize source_pitch) const {
+        auto state  = m_state.lock().unwrap();
         auto* bytes = static_cast<rstd::uint8_t*>(m_mapping->data());
-        rstd::mem::memcpy(bytes + offset, data.as_raw_ptr(), data.len());
-        m_touched_begin = min(m_touched_begin, offset);
-        m_touched_end =
-            max(m_touched_end, offset + static_cast<VkDeviceSize>(data.len().to_primitive()));
+        const auto size = row_bytes * rows;
+        if (row_bytes == source_pitch)
+            rstd::mem::memcpy(bytes + offset, data.as_raw_ptr(), usize(size));
+        else
+            for (VkDeviceSize row {}; row < rows; ++row)
+                rstd::mem::memcpy(bytes + offset + row * row_bytes,
+                                  data.as_raw_ptr() + row * source_pitch, usize(row_bytes));
+        state->touched_begin = min(state->touched_begin, offset);
+        state->touched_end = max(state->touched_end, offset + size);
     }
 
     auto Flush() const -> Result<rstd::empty, BackendError> {
-        if (m_touched_end <= m_touched_begin) return Ok(rstd::empty {});
-        auto flushed =
-            m_buffer.handle.allocation().flush(m_touched_begin, m_touched_end - m_touched_begin);
+        auto state = m_state.lock().unwrap();
+        if (state->touched_end <= state->touched_begin) return Ok(rstd::empty {});
+        auto flushed = m_buffer.handle.allocation().flush(
+            state->touched_begin, state->touched_end - state->touched_begin);
         if (flushed.is_err())
             return Err(BackendError { "flush upload buffer"_Str,
                                       BackendCause::Memory(flushed.unwrap_err()) });
@@ -163,11 +178,17 @@ public:
 
     VkBuffer     handle() const noexcept { return m_buffer.handle.handle(); }
     VkDeviceSize size() const noexcept { return m_size; }
-    VkDeviceSize allocated_bytes() const noexcept { return m_allocated_bytes; }
+    VkDeviceSize allocated_bytes() const noexcept { return m_state.lock().unwrap()->allocated_bytes; }
+
+    void MarkActive() const { m_state.lock().unwrap()->idle_since = None(); }
+
+    bool KeepIdle(rstd::time::Instant now, rstd::time::Duration timeout) const {
+        auto state = m_state.lock().unwrap();
+        if (! state->idle_since) state->idle_since = Some(now);
+        return now - *state->idle_since < timeout;
+    }
 
     UploadBlock(const Device& device, VkDeviceSize size): m_device(device), m_size(size) {}
-
-    Option<rstd::time::Instant> idle_since;
 
 private:
     auto Initialize() -> Result<rstd::empty, BackendError> {
@@ -193,10 +214,11 @@ private:
     VkDeviceSize               m_size { 0 };
     AllocatedBufferParameters  m_buffer;
     Option<vvk::MemoryMapping> m_mapping;
-    VkDeviceSize               m_cursor { 0 };
-    VkDeviceSize               m_allocated_bytes { 0 };
-    VkDeviceSize               m_touched_begin { 0 };
-    VkDeviceSize               m_touched_end { 0 };
+    struct State {
+        VkDeviceSize cursor {}, allocated_bytes {}, touched_begin {}, touched_end {};
+        Option<rstd::time::Instant> idle_since;
+    };
+    Mutex<State> m_state;
 };
 
 struct BufferCopyOperation {
@@ -225,6 +247,9 @@ struct BufferAllocation::State {
     VkDeviceSize            size { 0 };
     BufferUploadClass       usage { BufferUploadClass::Vertex };
 
+    State(rstd::uint64_t id, Option<Arc<BufferPage>> owner, alloc::RangeId range,
+          VkDeviceSize start, VkDeviceSize length, BufferUploadClass kind)
+        : identity(id), page(rstd::move(owner)), allocation(range), offset(start), size(length), usage(kind) {}
     ~State() {
         if (page) (*page)->Release(allocation);
     }
@@ -233,20 +258,27 @@ struct BufferAllocation::State {
 struct RecordedBufferUploads::State {
     BufferManager*           owner {};
     u64                      serial { 0 };
-    bool                     reserved { false }, recorded { false };
     Vec<BufferCopyOperation> copies;
     BufferUploadSnapshot     snapshot;
     Vec<Arc<UploadBlock>>    blocks;
     Vec<BufferUploadTicket>  tickets;
+
+    State(BufferManager* source, u64 batch): owner(source), serial(batch) {}
 };
 
 struct RecordedImageUploads::State {
-    u64                       serial { 0 };
-    bool                      recorded { false };
-    Vec<ImageRegionOperation> regions;
-    usize                     recorded_regions {};
-    Vec<Arc<UploadBlock>>     blocks;
-    Vec<ImageUploadTicket>    tickets;
+    struct Pending {
+        bool                      recorded {};
+        Vec<ImageRegionOperation> regions;
+        usize                     recorded_regions {};
+        Vec<Arc<UploadBlock>>     blocks;
+        Vec<ImageUploadTicket>    tickets;
+    };
+    Mutex<Pending> pending;
+    Vec<ImageUploadTicket> tickets;
+
+    explicit State(u64 batch): serial(batch) {}
+    u64 serial;
 };
 
 struct BufferManager::Impl {
@@ -259,6 +291,7 @@ struct BufferManager::Impl {
     Vec<Arc<BufferPage>>                      pages;
     Vec<Arc<UploadBlock>>                     upload_blocks;
     Option<Arc<RecordedBufferUploads::State>> pending;
+    bool                                      reserved {}, recorded {};
     BufferUploadStatistics                    statistics;
     VkDeviceSize                              peak_upload_bytes {};
     u64                                       upload_allocations {};
@@ -273,10 +306,11 @@ struct ImageUploadManager::Impl {
     u64                                      next_batch { 0 };
     Vec<Arc<UploadBlock>>                    upload_blocks;
     Option<Arc<RecordedImageUploads::State>> pending;
-    auto AllocateUpload(VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize& offset)
+    auto AllocateUpload(RecordedImageUploads::State::Pending& uploads, VkDeviceSize size,
+                        VkDeviceSize alignment, VkDeviceSize& offset)
         -> Result<Arc<UploadBlock>, BackendError> {
         Option<Arc<UploadBlock>> block;
-        for (const auto& candidate : (*pending)->blocks) {
+        for (const auto& candidate : uploads.blocks) {
             if (candidate->TryAllocate(size, alignment, offset)) return Ok(candidate.clone());
         }
         for (const auto& candidate : upload_blocks) {
@@ -298,7 +332,7 @@ struct ImageUploadManager::Impl {
                     BackendError { "allocate image upload"_Str, BackendCause::Capacity(size) });
             upload_blocks.push(block->clone());
         }
-        (*pending)->blocks.push(block->clone());
+        uploads.blocks.push(block->clone());
         return Ok(block.take().unwrap());
     }
 };
@@ -396,6 +430,7 @@ bool BufferManager::init() {
 void BufferManager::destroy() {
     if (! m_impl->initialized) return;
     m_impl->pending = None();
+    m_impl->reserved = m_impl->recorded = false;
     m_impl->upload_blocks.clear();
     m_impl->pages.clear();
     m_impl->initialized = false;
@@ -442,24 +477,19 @@ auto BufferManager::TryAllocate(const BufferAllocationRequest& request)
             "new destination buffer page, size: {}, pages: {}", page_size, m_impl->pages.len());
     }
 
-    auto                  state = Arc<BufferAllocation::State>::make();
-    static rstd::uint64_t next_identity { 1 };
-    state->identity = __atomic_fetch_add(&next_identity, rstd::uint64_t(1), __ATOMIC_RELAXED);
-    if (! state->identity) rstd::panic("buffer identity exhausted");
-    state->page       = rstd::move(page);
-    state->allocation = allocation;
-    state->offset     = offset;
-    state->size       = request.size;
-    state->usage      = request.usage;
-    return Ok(BufferAllocation(rstd::move(state)));
+    static rstd::sync::atomic::Atomic<u64> next_identity { u64(1) };
+    const auto identity = next_identity.fetch_add(u64(1), rstd::sync::atomic::Ordering::Relaxed);
+    if (identity == u64()) rstd::panic("buffer identity exhausted");
+    return Ok(BufferAllocation(Arc<BufferAllocation::State>::make(
+        identity.to_primitive(), rstd::move(page), allocation, offset, request.size, request.usage)));
 }
 
-Option<BufferUploadTicket> BufferManager::QueueWrite(BufferAllocation&    allocation,
+Option<BufferUploadTicket> BufferManager::QueueWrite(const BufferAllocation& allocation,
                                                      slice<rstd::uint8_t> data,
                                                      VkDeviceSize         offset) {
     return TryQueueWrite(allocation, data, offset).ok();
 }
-auto BufferManager::TryQueueWrite(BufferAllocation& allocation, slice<rstd::uint8_t> data,
+auto BufferManager::TryQueueWrite(const BufferAllocation& allocation, slice<rstd::uint8_t> data,
                                   VkDeviceSize destination_offset)
     -> Result<BufferUploadTicket, BackendError> {
     if (! m_impl->initialized)
@@ -474,19 +504,18 @@ auto BufferManager::TryQueueWrite(BufferAllocation& allocation, slice<rstd::uint
                                                       data.len().to_primitive(),
                                                       allocation.size()) });
     if (data.is_empty()) return Ok(BufferUploadTicket {});
-    if (m_impl->pending && (*m_impl->pending)->reserved)
+    if (m_impl->reserved)
         return Err(BackendError { "queue buffer upload"_Str, BackendCause::Busy() });
     if (! m_impl->pending) {
         ++m_impl->next_batch;
         if (m_impl->next_batch == u64()) ++m_impl->next_batch;
-        m_impl->pending            = Some(Arc<RecordedBufferUploads::State>::make());
-        (*m_impl->pending)->serial = m_impl->next_batch;
-        (*m_impl->pending)->owner  = this;
+        m_impl->pending = Some(Arc<RecordedBufferUploads::State>::make(this, m_impl->next_batch));
     }
 
+    auto                     pending = m_impl->pending->get_mut().unwrap();
     VkDeviceSize             upload_offset { 0 };
     Option<Arc<UploadBlock>> block;
-    for (const auto& candidate : (*m_impl->pending)->blocks) {
+    for (const auto& candidate : pending->blocks) {
         if (candidate->TryAllocate(
                 static_cast<VkDeviceSize>(data.len().to_primitive()), 4, upload_offset)) {
             block = Some(candidate.clone());
@@ -521,15 +550,14 @@ auto BufferManager::TryQueueWrite(BufferAllocation& allocation, slice<rstd::uint
                       block_size,
                       m_impl->upload_blocks.len());
         }
-        (*m_impl->pending)->blocks.push(block->clone());
+        pending->blocks.push(block->clone());
     }
 
     (*block)->Write(upload_offset, data);
     ++m_impl->next_ticket;
     if (m_impl->next_ticket == u64()) ++m_impl->next_ticket;
     BufferUploadTicket ticket { .value = m_impl->next_ticket };
-    (*m_impl->pending)
-        ->copies.push(BufferCopyOperation {
+    pending->copies.push(BufferCopyOperation {
             .destination_lease  = BufferAllocation(allocation.m_state->clone()),
             .source             = block.take(),
             .destination        = allocation.buffer(),
@@ -538,41 +566,39 @@ auto BufferManager::TryQueueWrite(BufferAllocation& allocation, slice<rstd::uint
             .size               = static_cast<VkDeviceSize>(data.len().to_primitive()),
             .usage              = (*allocation.m_state)->usage,
         });
-    (*m_impl->pending)->tickets.push(decltype(ticket)(ticket));
+    pending->tickets.push(decltype(ticket)(ticket));
     auto category = unsigned((*allocation.m_state)->usage);
     ++m_impl->statistics.queued_copies[category];
     m_impl->statistics.queued_bytes[category] += data.len().to_primitive();
     return Ok(ticket);
 }
 
-auto BufferManager::TryQueueZero(BufferAllocation& allocation)
+auto BufferManager::TryQueueZero(const BufferAllocation& allocation)
     -> Result<BufferUploadTicket, BackendError> {
     if (! m_impl->initialized)
         return Err(BackendError { "queue buffer zero"_Str, BackendCause::Closed() });
     if (! allocation || allocation.offset() % 4 != 0 || allocation.size() % 4 != 0)
         return Err(BackendError { "queue buffer zero"_Str,
                                   BackendCause::Invalid("unaligned or empty allocation"_Str) });
-    if (m_impl->pending && (*m_impl->pending)->reserved)
+    if (m_impl->reserved)
         return Err(BackendError { "queue buffer zero"_Str, BackendCause::Busy() });
     if (! m_impl->pending) {
         ++m_impl->next_batch;
         if (m_impl->next_batch == u64()) ++m_impl->next_batch;
-        m_impl->pending            = Some(Arc<RecordedBufferUploads::State>::make());
-        (*m_impl->pending)->serial = m_impl->next_batch;
-        (*m_impl->pending)->owner  = this;
+        m_impl->pending = Some(Arc<RecordedBufferUploads::State>::make(this, m_impl->next_batch));
     }
+    auto pending = m_impl->pending->get_mut().unwrap();
     ++m_impl->next_ticket;
     if (m_impl->next_ticket == u64()) ++m_impl->next_ticket;
     BufferUploadTicket ticket { .value = m_impl->next_ticket };
-    (*m_impl->pending)
-        ->copies.push(BufferCopyOperation {
+    pending->copies.push(BufferCopyOperation {
             .destination_lease  = allocation.clone(),
             .destination        = allocation.buffer(),
             .destination_offset = allocation.offset(),
             .size               = allocation.size(),
             .usage              = allocation.usage(),
         });
-    (*m_impl->pending)->tickets.push(BufferUploadTicket(ticket));
+    pending->tickets.push(BufferUploadTicket(ticket));
     auto category = unsigned(allocation.usage());
     ++m_impl->statistics.queued_copies[category];
     m_impl->statistics.queued_bytes[category] += allocation.size();
@@ -598,11 +624,10 @@ bool BufferManager::CollectUploadCache(const UploadCachePolicy& policy, rstd::ti
     VkDeviceSize kept {};
     m_impl->upload_blocks.retain([&](const auto& block) {
         if (block.strong_count() != usize(1)) {
-            block->idle_since = None();
+            block->MarkActive();
             return true;
         }
-        if (! block->idle_since) block->idle_since = Some(now);
-        if (now - *block->idle_since >= policy.idle_timeout ||
+        if (! block->KeepIdle(now, policy.idle_timeout) ||
             block->size() > policy.max_idle_bytes - kept)
             return false;
         kept += block->size();
@@ -641,7 +666,7 @@ auto BufferManager::TryPreparePendingUploads(RecordedBufferUploads& prepared)
     -> Result<rstd::empty, BackendError> {
     prepared.Reset();
     if (! HasPendingUploads()) return Ok(rstd::empty {});
-    if ((*m_impl->pending)->reserved)
+    if (m_impl->reserved)
         return Err(BackendError { "reserve buffer uploads"_Str, BackendCause::Busy() });
     Vec<BufferUploadRange> pending;
     for (const auto& copy : (*m_impl->pending)->copies)
@@ -663,9 +688,9 @@ auto BufferManager::TryPreparePendingUploads(RecordedBufferUploads& prepared)
         else
             ranges.push(BufferUploadRange(write));
     }
-    (*m_impl->pending)->snapshot = BufferUploadSnapshot(rstd::move(ranges));
-    (*m_impl->pending)->reserved = true;
-    prepared                     = RecordedBufferUploads(this, m_impl->pending->clone());
+    m_impl->pending->get_mut().unwrap()->snapshot = BufferUploadSnapshot(rstd::move(ranges));
+    m_impl->reserved = true;
+    prepared = RecordedBufferUploads(this, m_impl->pending->clone());
     return Ok(rstd::empty {});
 }
 bool BufferManager::RecordPendingUploads(vvk::CommandBuffer& cmd, RecordedBufferUploads& recorded) {
@@ -683,7 +708,7 @@ auto BufferManager::TryRecordUploads(vvk::CommandBuffer& cmd, RecordedBufferUplo
     }
     if (prepared.m_owner != this || ! m_impl->pending ||
         ! Arc<RecordedBufferUploads::State>::ptr_eq(*prepared.m_state, *m_impl->pending) ||
-        ! (*m_impl->pending)->reserved || (*m_impl->pending)->recorded)
+        ! m_impl->reserved || m_impl->recorded)
         return Err(BackendError { "record buffer uploads"_Str,
                                   BackendCause::State("wrong or already recorded batch"_Str) });
     for (const auto& block : (*m_impl->pending)->blocks) {
@@ -737,7 +762,7 @@ auto BufferManager::TryRecordUploads(vvk::CommandBuffer& cmd, RecordedBufferUplo
             VK_DEPENDENCY_BY_REGION_BIT,
             barrier);
     }
-    (*m_impl->pending)->recorded = true;
+    m_impl->recorded = true;
     return Ok(rstd::empty {});
 }
 
@@ -745,37 +770,39 @@ Option<BufferUploadBatchLease>
 BufferManager::CommitRecordedUploads(RecordedBufferUploads&& recorded) {
     if (! recorded.Valid() || recorded.m_owner != this || ! m_impl->pending ||
         ! Arc<RecordedBufferUploads::State>::ptr_eq(*recorded.m_state, *m_impl->pending) ||
-        ! (*recorded.m_state)->recorded) {
+        ! m_impl->recorded) {
         return None();
     }
     auto state       = recorded.m_state.take().unwrap();
     recorded.m_owner = nullptr;
-    state->reserved = state->recorded = false;
-    m_impl->pending                   = None();
+    m_impl->pending = None();
+    m_impl->reserved = m_impl->recorded = false;
     return Some(BufferUploadBatchLease(rstd::move(state)));
 }
 
 bool BufferManager::RestoreUploads(BufferUploadBatchLease uploads) {
     if (! m_impl->initialized || ! uploads.m_state || (*uploads.m_state)->owner != this ||
-        (m_impl->pending && (*m_impl->pending)->reserved))
+        m_impl->reserved)
         return false;
     auto state = uploads.m_state.take().unwrap();
     if (! m_impl->pending) {
         m_impl->pending = Some(rstd::move(state));
         return true;
     }
+    auto source = state.get_mut().unwrap();
+    auto target = m_impl->pending->get_mut().unwrap();
     Vec<BufferCopyOperation> copies;
-    for (auto& copy : state->copies) copies.push(rstd::move(copy));
-    for (auto& copy : (*m_impl->pending)->copies) copies.push(rstd::move(copy));
-    (*m_impl->pending)->copies = rstd::move(copies);
-    for (auto& block : state->blocks) (*m_impl->pending)->blocks.push(rstd::move(block));
-    for (auto ticket : state->tickets) (*m_impl->pending)->tickets.push(BufferUploadTicket(ticket));
+    for (auto& copy : source->copies) copies.push(rstd::move(copy));
+    for (auto& copy : target->copies) copies.push(rstd::move(copy));
+    target->copies = rstd::move(copies);
+    for (auto& block : source->blocks) target->blocks.push(rstd::move(block));
+    for (auto ticket : source->tickets) target->tickets.push(BufferUploadTicket(ticket));
     return true;
 }
 
 void BufferManager::CancelRecordedUploads(const Arc<RecordedBufferUploads::State>& state) {
     if (m_impl->pending && Arc<RecordedBufferUploads::State>::ptr_eq(state, *m_impl->pending))
-        state->reserved = state->recorded = false;
+        m_impl->reserved = m_impl->recorded = false;
 }
 
 void BufferManager::Trim() {
@@ -889,8 +916,7 @@ ImageUploadManager::QueueRegion(VkImage image, VkBufferImageCopy region, slice<r
     }
     if (! m_impl->pending) {
         ++m_impl->next_batch;
-        m_impl->pending            = Some(Arc<RecordedImageUploads::State>::make());
-        (*m_impl->pending)->serial = m_impl->next_batch;
+        m_impl->pending = Some(Arc<RecordedImageUploads::State>::make(m_impl->next_batch));
     }
     VkDeviceSize offset {};
     VkDeviceSize gcd = 256, divisor = block_bytes;
@@ -899,21 +925,14 @@ ImageUploadManager::QueueRegion(VkImage image, VkBufferImageCopy region, slice<r
         gcd            = divisor;
         divisor        = remainder;
     }
-    auto block = m_impl->AllocateUpload(size, 256 / gcd * block_bytes, offset);
+    auto uploads = (*m_impl->pending)->pending.lock().unwrap();
+    auto block = m_impl->AllocateUpload(*uploads, size, 256 / gcd * block_bytes, offset);
     if (block.is_err()) return Err(block.unwrap_err());
-    if (source_pitch == row_bytes) {
-        (*block)->Write(offset,
-                        slice<rstd::uint8_t>::from_raw_parts(bytes.as_raw_ptr(), usize(size)));
-    } else {
-        for (VkDeviceSize row {}; row < rows; ++row)
-            (*block)->Write(offset + row * row_bytes,
-                            slice<rstd::uint8_t>::from_raw_parts(
-                                bytes.as_raw_ptr() + row * source_pitch, usize(row_bytes)));
-    }
+    (*block)->WriteRows(offset, bytes, row_bytes, rows, source_pitch);
     region.bufferOffset = offset;
-    (*m_impl->pending)->regions.push(ImageRegionOperation { image, region, block.unwrap() });
+    uploads->regions.push(ImageRegionOperation { image, region, block.unwrap() });
     ImageUploadTicket ticket { .value = ++m_impl->next_ticket };
-    (*m_impl->pending)->tickets.push(decltype(ticket)(ticket));
+    uploads->tickets.push(decltype(ticket)(ticket));
     m_has_unrecorded_regions = true;
     return Ok(ticket);
 }
@@ -931,14 +950,16 @@ auto ImageUploadManager::statistics() const -> ImageUploadStatistics {
 }
 
 bool ImageUploadManager::HasPendingUploads() const noexcept {
-    return m_impl->pending && ! (*m_impl->pending)->regions.is_empty();
+    return m_impl->pending && ! (*m_impl->pending)->pending.lock().unwrap()->regions.is_empty();
 }
 
 auto ImageUploadManager::RecordQueuedRegions(vvk::CommandBuffer&   command,
                                              RecordedImageUploads& recorded)
     -> Result<rstd::empty, BackendError> {
-    if (! m_impl->pending || (*m_impl->pending)->regions.is_empty()) return Ok(rstd::empty {});
-    auto& state = **m_impl->pending;
+    if (! m_impl->pending) return Ok(rstd::empty {});
+    auto uploads = (*m_impl->pending)->pending.lock().unwrap();
+    auto& state = *uploads;
+    if (state.regions.is_empty()) return Ok(rstd::empty {});
     if (recorded.Valid()) {
         if (recorded.m_owner != this ||
             ! Arc<RecordedImageUploads::State>::ptr_eq(*recorded.m_state, *m_impl->pending))
@@ -968,21 +989,26 @@ auto ImageUploadManager::CommitRecordedUploads(RecordedImageUploads&& recorded)
     -> Option<ImageUploadBatchLease> {
     if (! recorded.Valid() || recorded.m_owner != this || ! m_impl->pending ||
         ! Arc<RecordedImageUploads::State>::ptr_eq(*recorded.m_state, *m_impl->pending) ||
-        ! (*recorded.m_state)->recorded) {
+        ! (*recorded.m_state)->pending.lock().unwrap()->recorded) {
         return None();
     }
     auto state       = recorded.m_state.take().unwrap();
     recorded.m_owner = nullptr;
-    state->recorded  = false;
     DiscardPendingUploads();
+    {
+        auto committed = state.get_mut().unwrap();
+        auto pending = committed->pending.lock().unwrap();
+        committed->tickets = rstd::move(pending->tickets);
+    }
     return Some(ImageUploadBatchLease(rstd::move(state)));
 }
 
 void ImageUploadManager::CancelRecordedUploads(const Arc<RecordedImageUploads::State>& state) {
     if (m_impl->pending && Arc<RecordedImageUploads::State>::ptr_eq(state, *m_impl->pending)) {
-        state->recorded          = false;
-        state->recorded_regions  = usize();
-        m_has_unrecorded_regions = ! state->regions.is_empty();
+        auto uploads = state->pending.lock().unwrap();
+        uploads->recorded = false;
+        uploads->recorded_regions = usize();
+        m_has_unrecorded_regions = ! uploads->regions.is_empty();
     }
 }
 

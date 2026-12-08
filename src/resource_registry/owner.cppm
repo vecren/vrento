@@ -45,7 +45,7 @@ public:
             return Err(resource::ResourceError::texture(texture_context.unwrap_err(),
                                                         "initialize texture context"_Str));
         auto buffer_manager = rstd::sync::Arc<RegistryBufferOwner>::make(session);
-        (void)buffer_manager->manager.init();
+        (void)buffer_manager->manager.lock().unwrap()->init();
         m_shared_graphics = Some(mut_ref<vulkan::GraphicsResources>::from_raw_parts(
             rstd::addressof(session.graphics_resources())));
 
@@ -88,10 +88,10 @@ public:
         return *m_textures->as_ptr().as_raw_ptr();
     }
     auto BufferOwner() -> rstd::sync::Arc<RegistryBufferOwner> { return m_buffer_manager->clone(); }
-    auto BufferManager() -> vulkan::BufferManager& { return (*m_buffer_manager)->manager; }
-    auto BufferManager() const -> const vulkan::BufferManager& {
-        return (*m_buffer_manager)->manager;
+    auto BufferManager() const -> rstd::sync::MutexGuard<vulkan::BufferManager> {
+        return (*m_buffer_manager)->manager.lock().unwrap();
     }
+    auto BufferBackend() const -> RegistryBufferBackend { return { **m_buffer_manager }; }
 
     auto TextureEntries() -> resource::TextureRegistry& { return m_texture_entries; }
     auto Buffers() -> BufferRegistry& { return m_buffer_entries; }

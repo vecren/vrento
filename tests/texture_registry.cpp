@@ -19,25 +19,28 @@ namespace vrento_test::texture_registry
 struct SemaphoreOwner {
     vk::DeviceSession session;
     vvk::Semaphore    semaphore;
-    bool              signalled {};
+    rstd::sync::Once   signalled;
     explicit SemaphoreOwner(vk::DeviceSession value): session(rstd::move(value)) {
         VkSemaphoreTypeCreateInfo type { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
         type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
         VkSemaphoreCreateInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type };
         rstd_assert(session.device().handle().CreateSemaphore(info, semaphore) == VK_SUCCESS);
     }
-    void Signal() {
-        if (signalled) return;
-        auto& device = session.device();
-        auto  signal = reinterpret_cast<PFN_vkSignalSemaphoreKHR>(
-            device.handle().Dispatch().vkGetDeviceProcAddr(*device.handle(),
-                                                           "vkSignalSemaphoreKHR"));
-        rstd_assert(signal);
-        VkSemaphoreSignalInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
-        info.semaphore = *semaphore;
-        info.value     = 1;
-        rstd_assert(signal(*device.handle(), &info) == VK_SUCCESS);
-        signalled = true;
+    void Signal() const {
+        signalled.call_once([&] {
+            auto& device = session.device();
+            auto  lookup = device.handle().Dispatch().vkGetDeviceProcAddr;
+            auto  signal = reinterpret_cast<PFN_vkSignalSemaphore>(
+                lookup(*device.handle(), "vkSignalSemaphore"));
+            if (! signal)
+                signal = reinterpret_cast<PFN_vkSignalSemaphore>(
+                    lookup(*device.handle(), "vkSignalSemaphoreKHR"));
+            rstd_assert(signal);
+            VkSemaphoreSignalInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+            info.semaphore = *semaphore;
+            info.value     = 1;
+            rstd_assert(signal(*device.handle(), &info) == VK_SUCCESS);
+        });
     }
 };
 struct SignalOnDrop {
@@ -57,17 +60,19 @@ auto BlockQueue(vk::TextureContext& context, Arc<SemaphoreOwner> gate) -> tex::S
         .unwrap();
     return context.Submit(rstd::move(work)).unwrap();
 }
-struct PixelLifetime {
+struct PixelCounts {
     usize live {}, peak {}, released {};
 };
+using PixelLifetime = rstd::sync::Mutex<PixelCounts>;
 auto PixelImage(Arc<PixelLifetime> lifetime) -> Arc<vrento::Image> {
-    auto image           = Arc<vrento::Image>::make();
-    image->header.format = vrento::TextureFormat::RGBA8;
+    auto image = Arc<vrento::Image>::make();
+    image.get_mut().unwrap()->header.format = vrento::TextureFormat::RGBA8;
     vrento::Image::Slot slot;
     slot.width = slot.height = 2;
     if (lifetime) {
-        ++lifetime->live;
-        lifetime->peak = rstd::cmp::max(lifetime->peak, lifetime->live);
+        auto counts = lifetime->lock().unwrap();
+        ++counts->live;
+        counts->peak = rstd::cmp::max(counts->peak, counts->live);
     }
     slot.mipmaps.push(vrento::ImageData {
         2,
@@ -77,11 +82,12 @@ auto PixelImage(Arc<PixelLifetime> lifetime) -> Arc<vrento::Image> {
                              [lifetime = rstd::move(lifetime)](rstd::uint8_t* data) {
                                  delete[] data;
                                  if (lifetime) {
-                                     --lifetime->live;
-                                     ++lifetime->released;
+                                     auto counts = lifetime->lock().unwrap();
+                                     --counts->live;
+                                     ++counts->released;
                                  }
                              }) });
-    image->slots.push(rstd::move(slot));
+    image.get_mut().unwrap()->slots.push(rstd::move(slot));
     return image;
 }
 auto PixelImage() -> Arc<vrento::Image> { return PixelImage(Arc<PixelLifetime>::make()); }
@@ -169,14 +175,14 @@ TEST(RegistryTextureContext, SlowGpuBoundsPendingUploads) {
         EXPECT_LE(textures.InFlightCount(), textures.MaxUploadBatches);
         EXPECT_EQ(textures.Statistics().pending_bytes,
                   u64(textures.PendingCount().to_primitive()) * u64(16));
-        EXPECT_LE(lifetime->live, textures.MaxPendingContents + usize(1));
+        EXPECT_LE(lifetime->lock().unwrap()->live, textures.MaxPendingContents + usize(1));
     };
     for (usize batch {}; batch < textures.MaxUploadBatches; ++batch) {
         for (usize item {}; item < textures.MaxPendingContents; ++item) queue();
         rstd_assert(textures.PendingCount() == textures.MaxPendingContents);
-        EXPECT_EQ(lifetime->live, textures.MaxPendingContents);
+        EXPECT_EQ(lifetime->lock().unwrap()->live, textures.MaxPendingContents);
         textures.Flush().unwrap();
-        EXPECT_EQ(lifetime->live, usize());
+        EXPECT_EQ(lifetime->lock().unwrap()->live, usize());
         EXPECT_EQ(textures.Statistics().pending_bytes, u64());
     }
     rstd_assert(textures.InFlightCount() == textures.MaxUploadBatches);
@@ -195,25 +201,25 @@ TEST(RegistryTextureContext, SlowGpuBoundsPendingUploads) {
         rstd_assert(textures.RecordPendingUploads(cancelled));
     }
     rstd_assert(textures.PendingCount() == usize(1));
-    EXPECT_EQ(lifetime->live, usize(1));
+    EXPECT_EQ(lifetime->lock().unwrap()->live, usize(1));
     textures.CancelRecording();
     textures.Flush().unwrap();
-    EXPECT_EQ(lifetime->live, usize());
+    EXPECT_EQ(lifetime->lock().unwrap()->live, usize());
     usize first_peak {};
     for (auto count : array<unsigned, 2> { 24u, 192u }) {
         for (unsigned index {}; index < count; ++index) queue();
         textures.Flush().unwrap();
-        EXPECT_EQ(lifetime->live, usize());
+        EXPECT_EQ(lifetime->lock().unwrap()->live, usize());
         if (first_peak == usize())
-            first_peak = lifetime->peak;
+            first_peak = lifetime->lock().unwrap()->peak;
         else
-            EXPECT_EQ(lifetime->peak, first_peak);
+            EXPECT_EQ(lifetime->lock().unwrap()->peak, first_peak);
     }
     textures.WaitForUploads(5'000'000'000).unwrap();
     rstd_assert(textures.InFlightCount() == usize());
     EXPECT_EQ(textures.PendingCount(), usize());
-    EXPECT_EQ(lifetime->released, produced);
-    EXPECT_EQ(lifetime->peak, textures.MaxPendingContents + usize(1));
+    EXPECT_EQ(lifetime->lock().unwrap()->released, produced);
+    EXPECT_EQ(lifetime->lock().unwrap()->peak, textures.MaxPendingContents + usize(1));
     auto statistics = textures.Statistics();
     EXPECT_EQ(statistics.image_preparations, u64(produced.to_primitive()));
     EXPECT_EQ(statistics.shared_upload_bytes, u64(produced.to_primitive()) * u64(16));
@@ -248,7 +254,7 @@ TEST(RegistryTextureContext, ImageIdentityReusesPreparedAllocationAndCancelledUp
     EXPECT_TRUE(Arc<registry::TextureAllocation>::ptr_eq(first.allocation, reused.allocation));
     EXPECT_EQ(textures.PendingCount(), usize(1));
     EXPECT_FALSE(source.expired());
-    EXPECT_EQ(lifetime->released, usize());
+    EXPECT_EQ(lifetime->lock().unwrap()->released, usize());
     EXPECT_EQ(first.allocation->InitialReadiness().unwrap(), registry::ImageReadiness::Pending);
     {
         auto cancelled = resources.BeginFrame().unwrap();
@@ -270,7 +276,7 @@ TEST(RegistryTextureContext, ImageIdentityReusesPreparedAllocationAndCancelledUp
         EXPECT_TRUE(clone.Record(cancelled, session).is_err());
         EXPECT_EQ(batch.Writes().len(), usize(1));
         EXPECT_FALSE(source.expired());
-        EXPECT_EQ(lifetime->released, usize());
+        EXPECT_EQ(lifetime->lock().unwrap()->released, usize());
         auto foreign         = textures.Context().Begin().unwrap();
         auto foreign_receipt = foreign.receipt();
         auto token           = textures.Context().Submit(rstd::move(foreign)).unwrap();
@@ -281,7 +287,7 @@ TEST(RegistryTextureContext, ImageIdentityReusesPreparedAllocationAndCancelledUp
     }
     EXPECT_EQ(first.allocation->InitialReadiness().unwrap(), registry::ImageReadiness::Pending);
     EXPECT_FALSE(source.expired());
-    EXPECT_EQ(lifetime->released, usize());
+    EXPECT_EQ(lifetime->lock().unwrap()->released, usize());
     textures.CancelRecording();
     auto again = textures.CreateImportedTexture(source.upgrade(), None()).unwrap();
     EXPECT_TRUE(Arc<registry::TextureAllocation>::ptr_eq(first.allocation, again.allocation));
@@ -292,22 +298,22 @@ TEST(RegistryTextureContext, ImageIdentityReusesPreparedAllocationAndCancelledUp
     ASSERT_EQ(updates[usize()].uploads.len(), usize(1));
     EXPECT_EQ(updates[usize()].uploads[usize()].bytes.as_slice().as_raw_ptr(),
               reinterpret_cast<const byte*>(pixels));
-    auto batch = Arc<registry::PreparedResourceUploads>::make(
-        resources.PreparePendingUploads(work).unwrap());
-    batch->Add(rstd::move(updates[usize()])).unwrap();
+    auto batch = resources.PreparePendingUploads(work).unwrap();
+    batch.Add(rstd::move(updates[usize()])).unwrap();
     updates.clear();
-    auto writes = batch->Writes();
+    auto writes = batch.Writes();
     ASSERT_EQ(writes.len(), usize(1));
-    batch->Record(work).unwrap();
-    ASSERT_EQ(batch->Writes().len(), writes.len());
-    EXPECT_EQ(batch->Writes()[usize()].view.texture().identity(),
+    batch.Record(work).unwrap();
+    ASSERT_EQ(batch.Writes().len(), writes.len());
+    EXPECT_EQ(batch.Writes()[usize()].view.texture().identity(),
               writes[usize()].view.texture().identity());
-    EXPECT_EQ(batch->Writes()[usize()].access, tex::Access::TransferDestination);
-    EXPECT_EQ(batch->Writes()[usize()].range, writes[usize()].range);
+    EXPECT_EQ(batch.Writes()[usize()].access, tex::Access::TransferDestination);
+    EXPECT_EQ(batch.Writes()[usize()].range, writes[usize()].range);
     EXPECT_FALSE(source.expired());
     EXPECT_EQ(textures.Statistics().pending_bytes, u64(16));
-    auto retained_batch = batch.downgrade();
-    work.retain(rstd::move(batch));
+    auto submitted_batch = Arc<registry::PreparedResourceUploads>::make(rstd::move(batch));
+    auto retained_batch = submitted_batch.downgrade();
+    work.retain(rstd::move(submitted_batch));
     auto         gate = Arc<SemaphoreOwner>::make(session);
     SignalOnDrop release { gate.clone() };
     auto         blocked = BlockQueue(textures.Context(), gate.clone());
@@ -323,8 +329,8 @@ TEST(RegistryTextureContext, ImageIdentityReusesPreparedAllocationAndCancelledUp
         EXPECT_EQ(retained->Writes().len(), usize(1));
     }
     EXPECT_TRUE(source.expired());
-    EXPECT_EQ(lifetime->live, usize());
-    EXPECT_EQ(lifetime->released, usize(1));
+    EXPECT_EQ(lifetime->lock().unwrap()->live, usize());
+    EXPECT_EQ(lifetime->lock().unwrap()->released, usize(1));
     EXPECT_EQ(textures.PendingCount(), usize());
     EXPECT_EQ(textures.Statistics().pending_bytes, u64());
     EXPECT_EQ(first.allocation->InitialReadiness().unwrap(), registry::ImageReadiness::Submitted);
@@ -556,7 +562,7 @@ TEST(RenderResourceSystem, LocalOutputExportsAndReusesSlots) {
     VkExportSemaphoreCreateInfo export_info { VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO };
     export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
     VkSemaphoreCreateInfo semaphore { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &export_info };
-    rstd_assert(session.device().handle().CreateSemaphore(semaphore, signal->semaphore) ==
+    rstd_assert(session.device().handle().CreateSemaphore(semaphore, signal.get_mut().unwrap()->semaphore) ==
                 VK_SUCCESS);
     for (unsigned frame {}; frame < 4; ++frame) {
         auto acquired = output->AsSwapchain().acquireRenderTarget();
@@ -856,7 +862,7 @@ TEST(TextureRegistry, SharesCompatibleContentButSeparatesSourceScopes) {
     context.TryPrepareImage(image.clone()).unwrap();
     auto allocation = context.CreateImportedTexture(rstd::move(image), None()).unwrap().allocation;
     EXPECT_TRUE(source.expired());
-    EXPECT_EQ(lifetime->released, usize(1));
+    EXPECT_EQ(lifetime->lock().unwrap()->released, usize(1));
     auto statistics = context.Statistics();
     EXPECT_EQ(statistics.image_preparations, u64(1));
     EXPECT_EQ(statistics.shared_upload_bytes, u64(16));
@@ -1068,15 +1074,16 @@ TEST(RenderResourceSystem, BufferRangeQueryScale) {
 
 namespace vrento_test::producers
 {
-struct Calls {
+struct CallCounts {
     int  creates {}, pumps {}, clears {}, drains {}, released {};
     bool fail_drain {};
     u64  timeout;
 };
+using Calls = rstd::sync::Mutex<CallCounts>;
 struct Producer {
     Arc<Calls> calls;
     ~Producer() {
-        if (calls) ++calls->released;
+        if (calls) ++calls->lock().unwrap()->released;
     }
     explicit Producer(Arc<Calls> value): calls(rstd::move(value)) {}
     Producer(Producer&&) = default;
@@ -1090,8 +1097,8 @@ namespace rstd
 template<>
 struct Impl<registry::TextureProducer, vrento_test::producers::Producer>
     : ImplBase<vrento_test::producers::Producer> {
-    auto Pump(vk::TextureContext&, double) -> Result<empty, vrento::resource::ResourceError> {
-        ++self().calls->pumps;
+    auto Pump(vk::TextureContext&, double) const -> Result<empty, vrento::resource::ResourceError> {
+        ++self().calls->lock().unwrap()->pumps;
         return Ok(empty {});
     }
 };
@@ -1099,9 +1106,9 @@ template<>
 struct Impl<registry::TextureProducerFactory, vrento_test::producers::Factory>
     : ImplBase<vrento_test::producers::Factory> {
     auto Create(vk::TextureContext& context, Arc<vrento::Image>,
-                Option<Arc<dyn<vrento::VideoPlayback>>>)
+                Option<Arc<dyn<vrento::VideoPlayback>>>) const
         -> Result<registry::ProducedTexture, vrento::resource::ResourceError> {
-        ++self().calls->creates;
+        ++self().calls->lock().unwrap()->creates;
         tex::TextureDesc desc;
         desc.extent                       = { 2, 2 };
         desc.usage                        = tex::Usage::Sampled;
@@ -1114,11 +1121,12 @@ struct Impl<registry::TextureProducerFactory, vrento_test::producers::Factory>
             vrento_test::producers::Producer(self().calls.clone())));
         return Ok(rstd::move(result));
     }
-    void Clear() { ++self().calls->clears; }
-    auto Drain(u64 timeout) -> Result<empty, vrento::resource::ResourceError> {
-        ++self().calls->drains;
-        self().calls->timeout = timeout;
-        if (self().calls->fail_drain)
+    void Clear() const { ++self().calls->lock().unwrap()->clears; }
+    auto Drain(u64 timeout) const -> Result<empty, vrento::resource::ResourceError> {
+        auto calls = self().calls->lock().unwrap();
+        ++calls->drains;
+        calls->timeout = timeout;
+        if (calls->fail_drain)
             return Err(vrento::resource::ResourceError::external(
                 rstd::format("producer drain"),
                 Box<dyn<error::Error>>::make(tex::Error { tex::ErrorKind::Timeout })));
@@ -1144,14 +1152,14 @@ TEST(TextureProducerFactory, RegistrationFollowsResourceSession) {
     ASSERT_TRUE(duplicate.is_err());
     EXPECT_EQ(duplicate.unwrap_err().kind, vrento::resource::ResourceErrorKind::Busy);
     resources.ClearTextures();
-    EXPECT_EQ(calls->clears, 1);
+    EXPECT_EQ(calls->lock().unwrap()->clears, 1);
     resources.Reset();
-    EXPECT_EQ(calls->clears, 2);
-    EXPECT_EQ(calls->drains, 1);
+    EXPECT_EQ(calls->lock().unwrap()->clears, 2);
+    EXPECT_EQ(calls->lock().unwrap()->drains, 1);
     resources.TryInitialize(session).unwrap();
     resources.SetTextureProducerFactory(MakeFactory(calls)).unwrap();
     resources.Reset();
-    EXPECT_EQ(calls->drains, 2);
+    EXPECT_EQ(calls->lock().unwrap()->drains, 2);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(TextureProducerFactory, AllocationRetainsProducerAcrossClearAndReset) {
@@ -1160,26 +1168,26 @@ TEST(TextureProducerFactory, AllocationRetainsProducerAcrossClearAndReset) {
     registry::ResourceRegistries registries;
     registries.TryInitialize(session).unwrap();
     auto& textures     = registries.Textures();
-    auto  image        = Arc<vrento::Image>::make();
-    image->header.kind = vrento::ImageKind::Video;
+    auto image = Arc<vrento::Image>::make();
+    image.get_mut().unwrap()->header.kind = vrento::ImageKind::Video;
     auto missing       = textures.CreateImportedTexture(image.clone(), None());
     ASSERT_TRUE(missing.is_err());
     EXPECT_EQ(missing.unwrap_err().kind, vrento::resource::ResourceErrorKind::Unsupported);
     textures.SetProducerFactory(MakeFactory(calls)).unwrap();
     auto prepared = textures.CreateImportedTexture(image.clone(), None()).unwrap();
-    EXPECT_EQ(calls->creates, 1);
+    EXPECT_EQ(calls->lock().unwrap()->creates, 1);
     textures.ClearProducers();
-    EXPECT_EQ(calls->clears, 1);
-    EXPECT_EQ(calls->released, 0);
+    EXPECT_EQ(calls->lock().unwrap()->clears, 1);
+    EXPECT_EQ(calls->lock().unwrap()->released, 0);
     prepared.allocation->Pump(textures.Context(), 0.1).unwrap();
-    EXPECT_EQ(calls->pumps, 1);
+    EXPECT_EQ(calls->lock().unwrap()->pumps, 1);
     textures.DrainProducers(u64(123)).unwrap();
-    EXPECT_EQ(calls->timeout, u64(123));
+    EXPECT_EQ(calls->lock().unwrap()->timeout, u64(123));
     registries.Reset();
-    EXPECT_EQ(calls->drains, 2);
-    EXPECT_EQ(calls->released, 0);
+    EXPECT_EQ(calls->lock().unwrap()->drains, 2);
+    EXPECT_EQ(calls->lock().unwrap()->released, 0);
     prepared.allocation.reset();
-    EXPECT_EQ(calls->released, 1);
+    EXPECT_EQ(calls->lock().unwrap()->released, 1);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(TextureProducerFactory, DrainPreservesOwnedDiagnostic) {
@@ -1187,7 +1195,7 @@ TEST(TextureProducerFactory, DrainPreservesOwnedDiagnostic) {
     auto                             calls   = Arc<Calls>::make();
     registry::RegistryTextureContext textures(vk::TextureContext::create(session).unwrap());
     textures.SetProducerFactory(MakeFactory(calls)).unwrap();
-    calls->fail_drain = true;
+    calls->lock().unwrap()->fail_drain = true;
     auto failed       = textures.DrainProducers(u64());
     ASSERT_TRUE(failed.is_err());
     auto saved = failed.unwrap_err();
@@ -1197,7 +1205,7 @@ TEST(TextureProducerFactory, DrainPreservesOwnedDiagnostic) {
     ASSERT_TRUE(concrete.is_some());
     EXPECT_EQ((*concrete)->kind, tex::ErrorKind::Timeout);
     EXPECT_FALSE(rstd::format("{}", *saved.source).is_empty());
-    calls->fail_drain = false;
+    calls->lock().unwrap()->fail_drain = false;
     textures.DrainProducers(u64()).unwrap();
 }
 } // namespace vrento_test::producers

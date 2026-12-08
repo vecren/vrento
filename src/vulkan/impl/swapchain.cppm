@@ -150,7 +150,7 @@ bool Swapchain::Create(Device& device, VkSurfaceKHR surface, VkExtent2D extent, 
                        SwapchainOptions options) {
     return CreateResult(device, surface, extent, output, options) == VK_SUCCESS;
 }
-auto Swapchain::CreateResult(Device& device, VkSurfaceKHR surface, VkExtent2D extent, Swapchain& output,
+auto Swapchain::CreateResult(const Device& device, VkSurfaceKHR surface, VkExtent2D extent, Swapchain& output,
                              SwapchainOptions options) -> VkResult {
     Swapchain swap;
     SwapChainSupportDetails swap_details;
