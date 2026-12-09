@@ -2,6 +2,7 @@ export module vrento:vulkan.resource_bindings;
 import rstd;
 import :pass.resources;
 import :vulkan.frame;
+import :vulkan.graph;
 import :resource_registry.prepared;
 
 export namespace vrento::vulkan

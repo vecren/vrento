@@ -1,5 +1,5 @@
 export module vrento:vulkan.graphics_scope;
-export import :vulkan.graph;
+import :vulkan.graph;
 import :resource_registry.graphics;
 import :resource_registry.graphics_probe;
 import rstd;

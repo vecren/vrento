@@ -8,6 +8,18 @@ license = "MIT OR Apache-2.0"
 name = "vrento"
 module = "vrento"
 archive = "vrento"
+source-groups = ["vulkan-implementation"]
+
+[source-groups.vulkan-implementation]
+sources = [
+  "src/vulkan/impl/buffer_manager.cpp",
+  "src/vulkan/impl/device.cpp",
+  "src/vulkan/impl/graphics_pipeline.cpp",
+  "src/vulkan/impl/instance.cpp",
+  "src/vulkan/impl/parameters.cpp",
+  "src/vulkan/impl/swapchain.cpp",
+  "src/vulkan/impl/texture_format.cpp",
+]
 
 [[test]]
 name = "vrento"

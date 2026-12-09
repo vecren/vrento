@@ -30,3 +30,5 @@ public:
     auto clone() const -> PhysicalBindingLayout { return PhysicalBindingLayout(keys_.clone()); }
 };
 } // namespace vrento::resource_registry
+
+export template class rstd::option::Option<vrento::resource_registry::PhysicalBindingLayout>;

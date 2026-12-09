@@ -3,7 +3,7 @@ module;
 #include <rstd/macro.hpp>
 #include "vvk/macros.hpp"
 
-module vrento:vulkan.impl.swapchain;
+module vrento;
 
 import :vulkan.api;
 

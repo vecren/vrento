@@ -1,5 +1,5 @@
 export module vrento:frame_graph.serialization;
-export import :frame_graph.graph;
+import :frame_graph.graph;
 import rstd;
 
 namespace vrento::fg

@@ -4,7 +4,7 @@ module;
 
 #include "vvk/macros.hpp"
 
-module vrento:vulkan.impl.device;
+module vrento;
 
 import :vulkan.api;
 

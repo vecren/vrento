@@ -1,5 +1,5 @@
 export module vrento:vulkan.graph_queue;
-export import :vulkan.graph;
+import :vulkan.graph;
 import rstd;
 
 namespace vrento::vulkan

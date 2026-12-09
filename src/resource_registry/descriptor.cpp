@@ -1,0 +1,506 @@
+module vrento;
+import :resource_registry.descriptor;
+import rstd;
+import :resource;
+import :vulkan.api;
+
+using rstd::collections::HashMap;
+using rstd::sync::Arc;
+using namespace rstd::prelude;
+
+namespace vrento::resource_registry
+{
+auto DescriptorLayoutRegistry::Ensure(const vulkan::Device& device, const vulkan::DescriptorSetInfo& info)
+    -> Result<resource::DescriptorLayoutHandle, resource::ResourceError> {
+    if (info.push_descriptor && ! device.capabilities().push_descriptor) {
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::Unsupported,
+            .message = rstd::format("push descriptors are unavailable"),
+        });
+    }
+    auto schema = CanonicalSchema(info);
+    if (schema.is_err()) return Err(rstd::move(schema).unwrap_err_unchecked());
+    auto normalized = rstd::move(schema).unwrap_unchecked();
+    if (auto existing = m_handles.get(normalized); existing.is_some()) return Ok(**existing);
+
+    auto bindings = Vec<VkDescriptorSetLayoutBinding>::with_capacity(normalized.bindings.len());
+    for (const auto& binding : normalized.bindings) {
+        bindings.push(VkDescriptorSetLayoutBinding {
+            .binding            = binding.binding,
+            .descriptorType     = static_cast<VkDescriptorType>(binding.descriptor_type),
+            .descriptorCount    = binding.descriptor_count,
+            .stageFlags         = binding.stage_flags,
+            .pImmutableSamplers = nullptr,
+        });
+    }
+
+    VkDescriptorSetLayoutCreateInfo create_info {
+        .sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .pNext        = nullptr,
+        .flags        = normalized.push_descriptor
+                            ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR
+                            : VkDescriptorSetLayoutCreateFlags {},
+        .bindingCount = static_cast<rstd::uint32_t>(bindings.len().to_primitive()),
+        .pBindings    = bindings.data(),
+    };
+    vvk::DescriptorSetLayout layout;
+    auto created = device.handle().CreateDescriptorSetLayout(create_info, layout);
+    if (created != VK_SUCCESS) {
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::BackendFailure,
+            .message = rstd::format("create descriptor set layout failed"),
+            .source  = Some(
+                resource::ResourceErrorSource::Native(static_cast<rstd::int32_t>(created))),
+        });
+    }
+
+    resource::DescriptorLayoutHandle handle {
+        .index      = m_next_index++,
+        .generation = m_generation,
+    };
+    // Registry-local handles are insufficient if a native layout address is reused.
+    static rstd::uint64_t next_allocation_identity = 1;
+    auto                  allocation_identity =
+        __atomic_fetch_add(&next_allocation_identity, 1, __ATOMIC_RELAXED);
+    if (! allocation_identity) rstd::panic("descriptor layout identity exhausted");
+    auto identity = normalized.clone();
+    (void)m_entries.insert(handle,
+                           DescriptorLayoutEntry {
+                               .handle              = handle,
+                               .schema              = rstd::move(normalized),
+                               .layout              = rstd::move(layout),
+                               .allocation_identity = allocation_identity,
+                           });
+    (void)m_handles.insert(rstd::move(identity), handle);
+    return Ok(handle);
+}
+
+void DescriptorLayoutRegistry::Reset() {
+    m_handles.clear();
+    m_entries.clear();
+    m_next_index = u64();
+    ++m_generation;
+    if (m_generation == u64()) ++m_generation;
+}
+
+auto DescriptorLayoutRegistry::CanonicalSchema(const vulkan::DescriptorSetInfo& info)
+    -> Result<DescriptorSetSchema, resource::ResourceError> {
+    auto bindings = Vec<DescriptorBindingSchema>::with_capacity(info.bindings.len());
+    for (const auto& binding : info.bindings) {
+        if (binding.pImmutableSamplers != nullptr) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::Unsupported,
+                .message = rstd::format("immutable descriptor samplers are not supported"),
+            });
+        }
+        bindings.push(DescriptorBindingSchema {
+            .binding          = binding.binding,
+            .descriptor_type  = static_cast<rstd::uint32_t>(binding.descriptorType),
+            .descriptor_count = binding.descriptorCount,
+            .stage_flags      = binding.stageFlags,
+        });
+    }
+    rstd::slice_::sort_unstable_by(bindings.as_mut_slice().as_mut_ref(),
+                                   [](const auto& lhs, const auto& rhs) {
+                                       return lhs.binding < rhs.binding;
+                                   });
+    for (usize index = usize(); index < bindings.len(); ++index) {
+        if (bindings[index].descriptor_count == 0 || bindings[index].stage_flags == 0 ||
+            (index > usize() &&
+             bindings[index - usize(1)].binding == bindings[index].binding)) {
+            return Err(resource::ResourceError {
+                .kind = resource::ResourceErrorKind::MissingDefinition,
+                .message =
+                    rstd::format("invalid descriptor binding {}", bindings[index].binding),
+            });
+        }
+    }
+    return Ok(DescriptorSetSchema {
+        .push_descriptor = info.push_descriptor,
+        .bindings        = rstd::move(bindings),
+    });
+}
+
+void DescriptorBindingRecordState::UsePipeline(resource::PipelineLayoutHandle          pipeline,
+                                               slice<resource::DescriptorLayoutHandle> descriptor_layouts,
+                                               rstd::uint64_t                          push_constant_identity) {
+    if (m_pipeline.is_some() && *m_pipeline == pipeline) return;
+
+    rstd::uint32_t incompatible_from {};
+    if (m_pipeline.is_some() && m_push_constant_identity == push_constant_identity) {
+        auto common = rstd::cmp::min(m_descriptor_layouts.len(), descriptor_layouts.len());
+        incompatible_from = static_cast<rstd::uint32_t>(common.to_primitive());
+        bool compatible   = true;
+        for (usize index {}; index < common; ++index) {
+            if (m_descriptor_layouts[index] == descriptor_layouts[index]) continue;
+            incompatible_from = static_cast<rstd::uint32_t>(index.to_primitive());
+            compatible        = false;
+            break;
+        }
+        if (compatible && common == m_descriptor_layouts.len() &&
+            common == descriptor_layouts.len()) {
+            incompatible_from = rstd::uint32_t(-1);
+        }
+    }
+    if (incompatible_from != rstd::uint32_t(-1)) InvalidateFrom(incompatible_from);
+
+    m_pipeline = Some(resource::PipelineLayoutHandle {
+        .index      = pipeline.index,
+        .generation = pipeline.generation,
+    });
+    m_descriptor_layouts.clear();
+    m_descriptor_layouts.reserve(descriptor_layouts.len());
+    for (const auto& layout : descriptor_layouts) {
+        m_descriptor_layouts.push(resource::DescriptorLayoutHandle {
+            .index      = layout.index,
+            .generation = layout.generation,
+        });
+    }
+    m_push_constant_identity = push_constant_identity;
+}
+
+auto PreparedDescriptorBinding::UpdateImages(slice<DescriptorImageBinding> next)
+    -> Result<empty, resource::ResourceError> {
+    if (images.len() != next.len()) {
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::IncompatibleLayout,
+            .message = rstd::format("descriptor image binding count changed"),
+        });
+    }
+
+    bool changed = false;
+    for (usize index {}; index < next.len(); ++index) {
+        const auto& current = images[index];
+        changed |= current.binding != next[index].binding ||
+                   current.image.view != next[index].image.view ||
+                   current.image.sampler != next[index].image.sampler ||
+                   current.layout != next[index].layout;
+    }
+    if (! changed) return Ok(empty {});
+
+    auto updated = Vec<DescriptorImageBinding>::from(next);
+
+    if (backend == DescriptorBindingBackend::Set) {
+        if (set.is_none() || ! set->valid()) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::MissingDefinition,
+                .message = rstd::format("descriptor set is unavailable"),
+            });
+        }
+        vvk::DescriptorUpdateBatch updates;
+        for (const auto& binding : updated) {
+            VkDescriptorImageInfo image {
+                .sampler     = binding.image.sampler,
+                .imageView   = binding.image.view,
+                .imageLayout = binding.layout,
+            };
+            if (! updates.WriteImage(
+                    set->clone(),
+                    binding.binding,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    slice<VkDescriptorImageInfo>::from_raw_parts(&image, usize(1)))) {
+                return Err(resource::ResourceError {
+                    .kind    = resource::ResourceErrorKind::BackendFailure,
+                    .message = rstd::format("update descriptor image binding failed"),
+                });
+            }
+        }
+        if (! updates.Commit().committed()) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::BackendFailure,
+                .message = rstd::format("update descriptor set failed"),
+            });
+        }
+    }
+
+    images = rstd::move(updated);
+    return Ok(empty {});
+}
+
+void PreparedDescriptorBinding::Record(vvk::CommandBuffer& command, VkPipelineLayout pipeline_layout,
+                                       DescriptorBindingRecordState& state,
+                                       VkPipelineBindPoint           point) const {
+    state.UseBindPoint(point);
+    if (backend == DescriptorBindingBackend::Set) {
+        if (set.is_none() || ! set->valid()) return;
+        auto descriptor_set = set->handle;
+        if (! state.BindRequired(set_index, layout, descriptor_set)) return;
+        command.BindDescriptorSets(
+            point,
+            pipeline_layout,
+            set_index,
+            slice<VkDescriptorSet>::from_raw_parts(&descriptor_set, usize(1)),
+            {});
+        return;
+    }
+    state.Push(set_index);
+    for (const auto& binding : images) {
+        VkDescriptorImageInfo image {
+            .sampler     = binding.image.sampler,
+            .imageView   = binding.image.view,
+            .imageLayout = binding.layout,
+        };
+        VkWriteDescriptorSet write {
+            .sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext           = nullptr,
+            .dstSet          = {},
+            .dstBinding      = binding.binding,
+            .descriptorCount = 1,
+            .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo      = &image,
+        };
+        command.PushDescriptorSetKHR(point, pipeline_layout, set_index, write);
+    }
+    for (const auto& buffer : buffers) {
+        VkDescriptorBufferInfo info {
+            .buffer = buffer.buffer,
+            .offset = buffer.offset,
+            .range  = buffer.size,
+        };
+        VkWriteDescriptorSet write {
+            .sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext           = nullptr,
+            .dstSet          = {},
+            .dstBinding      = buffer.binding,
+            .descriptorCount = 1,
+            .descriptorType  = buffer.type,
+            .pBufferInfo     = &info,
+        };
+        command.PushDescriptorSetKHR(point, pipeline_layout, set_index, write);
+    }
+}
+
+auto DescriptorSystem::ReplaceImages(const vulkan::Device& device, const DescriptorBindingVersion& version,
+                                     slice<DescriptorImageBinding>   images,
+                                     const DescriptorLayoutRegistry& layouts)
+    -> Result<DescriptorBindingVersion, resource::ResourceError> {
+    const auto& source = *version.binding_;
+    if (source.MatchesImages(images)) return Ok(version.clone());
+    if (images.len() != source.images.len())
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::IncompatibleLayout,
+            .message = rstd::format("descriptor image binding count changed") });
+    for (const auto& current : source.images) {
+        usize matches {};
+        for (const auto& image : images)
+            if (image.binding == current.binding) ++matches;
+        if (matches != usize(1))
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::IncompatibleLayout,
+                .message = rstd::format("descriptor image bindings changed") });
+    }
+    if (source.backend == DescriptorBindingBackend::Push) {
+        auto replacement   = PreparePush(source.set_index, images, source.buffers.as_slice());
+        replacement.handle = source.handle;
+        replacement.layout = source.layout;
+        return Ok(DescriptorBindingVersion(rstd::move(replacement)));
+    }
+    auto layout = layouts.Resolve(source.layout);
+    if (! layout)
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::MissingDefinition,
+            .message = rstd::format("descriptor replacement layout unavailable") });
+    auto replacement = Prepare(device,
+                               source.set_index,
+                               **layout,
+                               images,
+                               source.buffers.as_slice(),
+                               DescriptorBindingReuse::Exclusive);
+    if (replacement.is_err()) return Err(replacement.unwrap_err());
+    replacement->handle = source.handle;
+    return Ok(DescriptorBindingVersion(replacement.unwrap()));
+}
+
+auto DescriptorSystem::Snapshot(const vulkan::Device& device, const PreparedDescriptorBinding& source,
+                                const DescriptorLayoutRegistry& layouts)
+    -> Result<PreparedDescriptorBinding, resource::ResourceError> {
+    if (source.backend == DescriptorBindingBackend::Push) return Ok(source.clone());
+    auto layout = layouts.Resolve(source.layout);
+    if (layout.is_none())
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::MissingDefinition,
+            .message = rstd::format("descriptor snapshot layout unavailable"),
+        });
+    return Prepare(device,
+                   source.set_index,
+                   **layout,
+                   source.images.as_slice(),
+                   source.buffers.as_slice(),
+                   DescriptorBindingReuse::Exclusive);
+}
+
+auto DescriptorSystem::PreparePush(rstd::uint32_t set_index, rstd::slice<DescriptorImageBinding> images,
+                                   rstd::slice<DescriptorBufferBinding> buffers) -> PreparedDescriptorBinding {
+    auto prepared_images = Vec<DescriptorImageBinding>::from(images);
+    rstd::slice_::sort_unstable_by(prepared_images.as_mut_slice().as_mut_ref(),
+                                   [](const auto& lhs, const auto& rhs) {
+                                       return lhs.binding < rhs.binding;
+                                   });
+    auto prepared_buffers = Vec<DescriptorBufferBinding>::from(buffers);
+    rstd::slice_::sort_unstable_by(prepared_buffers.as_mut_slice().as_mut_ref(),
+                                   [](const auto& lhs, const auto& rhs) {
+                                       return lhs.binding < rhs.binding;
+                                   });
+    return PreparedDescriptorBinding {
+        .handle =
+            resource::DescriptorBindingHandle {
+                .index      = m_next_index++,
+                .generation = m_generation,
+            },
+        .set_index = set_index,
+        .backend   = DescriptorBindingBackend::Push,
+        .images    = rstd::move(prepared_images),
+        .buffers   = rstd::move(prepared_buffers),
+    };
+}
+
+auto DescriptorSystem::Prepare(const vulkan::Device& device, rstd::uint32_t set_index,
+                               const DescriptorLayoutEntry& layout, rstd::slice<DescriptorImageBinding> images,
+                               rstd::slice<DescriptorBufferBinding> buffers, DescriptorBindingReuse reuse)
+    -> Result<PreparedDescriptorBinding, resource::ResourceError> {
+    for (usize index {}; index < images.len(); ++index) {
+        const auto& image = images[index];
+        if (! HasBinding(
+                layout.schema, image.binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::InvalidUse,
+                .message = rstd::format("descriptor image binding {} is outside the layout",
+                                        image.binding),
+            });
+        }
+        for (usize previous {}; previous < index; ++previous) {
+            if (images[previous].binding != image.binding) continue;
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::DuplicateUse,
+                .message = rstd::format("duplicate descriptor image binding {}", image.binding),
+            });
+        }
+    }
+    for (usize index {}; index < buffers.len(); ++index) {
+        if ((buffers[index].type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
+             buffers[index].type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) ||
+            ! HasBinding(layout.schema, buffers[index].binding, buffers[index].type)) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::InvalidUse,
+                .message = rstd::format("descriptor buffer binding {} is outside the layout",
+                                        buffers[index].binding),
+            });
+        }
+        for (usize previous {}; previous < index; ++previous) {
+            if (buffers[previous].binding != buffers[index].binding) continue;
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::DuplicateUse,
+                .message = rstd::format("duplicate descriptor buffer binding {}",
+                                        buffers[index].binding),
+            });
+        }
+        for (const auto& image : images) {
+            if (image.binding != buffers[index].binding) continue;
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::DuplicateUse,
+                .message = rstd::format("descriptor binding {} has multiple writes",
+                                        buffers[index].binding),
+            });
+        }
+    }
+    auto prepared   = PreparePush(set_index, images, buffers);
+    prepared.layout = layout.handle;
+    if (layout.schema.push_descriptor) return Ok(rstd::move(prepared));
+    prepared.backend = DescriptorBindingBackend::Set;
+    prepared.layout  = layout.handle;
+
+    Option<DescriptorSetPacketKey> cache_key = None();
+    if (reuse == DescriptorBindingReuse::Shared && images.is_empty()) {
+        cache_key = Some(DescriptorSetPacketKey {
+            .layout  = layout.handle,
+            .buffers = prepared.buffers.clone(),
+        });
+        if (auto cached = m_packets.get(*cache_key); cached.is_some()) {
+            prepared.set = Some((**cached).clone());
+            return Ok(rstd::move(prepared));
+        }
+    }
+
+    auto allocated = AllocateSet(device, *layout.layout);
+    if (allocated.is_err()) return Err(rstd::move(allocated).unwrap_err_unchecked());
+    prepared.set = Some(rstd::move(allocated).unwrap_unchecked());
+
+    vvk::DescriptorUpdateBatch updates;
+    for (const auto& binding : prepared.images) {
+        VkDescriptorImageInfo image {
+            .sampler     = binding.image.sampler,
+            .imageView   = binding.image.view,
+            .imageLayout = binding.layout,
+        };
+        if (! updates.WriteImage(
+                prepared.set->clone(),
+                binding.binding,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                slice<VkDescriptorImageInfo>::from_raw_parts(&image, usize(1)))) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::BackendFailure,
+                .message = rstd::format("prepare descriptor image binding failed"),
+            });
+        }
+    }
+    for (const auto& buffer : prepared.buffers) {
+        VkDescriptorBufferInfo info {
+            .buffer = buffer.buffer,
+            .offset = buffer.offset,
+            .range  = buffer.size,
+        };
+        if (! updates.WriteBuffer(
+                prepared.set->clone(),
+                buffer.binding,
+                buffer.type,
+                slice<VkDescriptorBufferInfo>::from_raw_parts(&info, usize(1)))) {
+            return Err(resource::ResourceError {
+                .kind    = resource::ResourceErrorKind::BackendFailure,
+                .message = rstd::format("prepare descriptor buffer binding failed"),
+            });
+        }
+    }
+    if (! updates.Commit().committed()) {
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::BackendFailure,
+            .message = rstd::format("update descriptor set failed"),
+        });
+    }
+    if (cache_key.is_some()) {
+        (void)m_packets.insert(rstd::move(*cache_key), prepared.set->clone());
+    }
+    return Ok(rstd::move(prepared));
+}
+
+void DescriptorSystem::Reset() {
+    m_packets.clear();
+    m_allocator.clear();
+    m_next_index = u64();
+    ++m_generation;
+    if (m_generation == u64()) ++m_generation;
+}
+
+auto DescriptorSystem::AllocateSet(const vulkan::Device& device, VkDescriptorSetLayout layout)
+    -> Result<vvk::DescriptorSetLease, resource::ResourceError> {
+    static constexpr VkDescriptorPoolSize sizes[] {
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2048 },
+    };
+    auto allocated = m_allocator.allocate(
+        *device.handle(),
+        vvk::DescriptorDeviceDispatch::FromDispatch(device.handle().Dispatch()),
+        { 2048, slice<VkDescriptorPoolSize>::from_raw_parts(sizes, usize(3)) },
+        layout);
+    if (! allocated.allocated()) {
+        return Err(resource::ResourceError {
+            .kind    = resource::ResourceErrorKind::BackendFailure,
+            .message = rstd::format("allocate descriptor set failed: {}",
+                                    static_cast<rstd::int32_t>(allocated.api_result)),
+            .source  = Some(resource::ResourceErrorSource::Native(
+                static_cast<rstd::int32_t>(allocated.api_result))),
+        });
+    }
+    return Ok(rstd::move(allocated.lease));
+}
+} // namespace vrento::resource_registry

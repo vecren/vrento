@@ -41,19 +41,7 @@ export namespace vrento
 namespace vulkan
 {
 
-inline VkCompareOp ToVkType(CompareOp op) {
-    switch (op) {
-    case CompareOp::Never: return VK_COMPARE_OP_NEVER;
-    case CompareOp::Less: return VK_COMPARE_OP_LESS;
-    case CompareOp::LessEqual: return VK_COMPARE_OP_LESS_OR_EQUAL;
-    case CompareOp::Greater: return VK_COMPARE_OP_GREATER;
-    case CompareOp::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-    case CompareOp::Equal: return VK_COMPARE_OP_EQUAL;
-    case CompareOp::NotEqual: return VK_COMPARE_OP_NOT_EQUAL;
-    case CompareOp::Always: return VK_COMPARE_OP_ALWAYS;
-    }
-    return VK_COMPARE_OP_NEVER;
-}
+VkCompareOp ToVkType(CompareOp op);
 
 struct ImageParameters {
     VkImage        handle {};
@@ -133,23 +121,7 @@ struct FrameSurfaceLease {
     rstd::uint32_t                final_queue_family { VK_QUEUE_FAMILY_IGNORED };
     bool                          discard_content { true };
 
-    bool valid() const noexcept {
-        const bool acquire_matches_reuse =
-            (acquire.kind == FrameSurfaceAcquireKind::QueueOrdered &&
-             reuse.kind == FrameSurfaceReuseKind::QueueOrdered) ||
-            (acquire.kind == FrameSurfaceAcquireKind::BinarySemaphore &&
-             reuse.kind == FrameSurfaceReuseKind::PresentationAcquired) ||
-            (acquire.kind == FrameSurfaceAcquireKind::ExternalProtocol &&
-             (reuse.kind == FrameSurfaceReuseKind::NeverSubmitted ||
-              reuse.kind == FrameSurfaceReuseKind::ConsumerReleased));
-        return identity.valid() && reuse.valid() && acquire_matches_reuse &&
-               image.handle != VK_NULL_HANDLE && image.extent.width != 0 &&
-               image.extent.height != 0 && image.extent.depth != 0 &&
-               format != VK_FORMAT_UNDEFINED && acquire.valid() && discard_content &&
-               final_layout != VK_IMAGE_LAYOUT_UNDEFINED &&
-               initial_queue_family != VK_QUEUE_FAMILY_IGNORED &&
-               final_queue_family != VK_QUEUE_FAMILY_IGNORED;
-    }
+    bool valid() const noexcept;
 };
 
 enum class FrameSurfaceCompletionStatus
@@ -167,21 +139,7 @@ struct FrameSurfaceCompletionResult {
     FrameSurfaceIdentity         identity;
     Option<FrameSurfaceError>    error { DefaultError(status) };
 
-    static auto DefaultError(FrameSurfaceCompletionStatus status) -> Option<FrameSurfaceError> {
-        switch (status) {
-        case FrameSurfaceCompletionStatus::Submitted:
-        case FrameSurfaceCompletionStatus::Aborted: return None();
-        case FrameSurfaceCompletionStatus::NotPending:
-            return Some(FrameSurfaceError { FrameSurfaceErrorKind::NotPending });
-        case FrameSurfaceCompletionStatus::StaleIdentity:
-            return Some(FrameSurfaceError { FrameSurfaceErrorKind::StaleIdentity });
-        case FrameSurfaceCompletionStatus::SessionLost:
-            return Some(FrameSurfaceError { FrameSurfaceErrorKind::SessionLost });
-        case FrameSurfaceCompletionStatus::ProtocolError:
-            return Some(FrameSurfaceError { FrameSurfaceErrorKind::ProtocolFailure });
-        }
-        return Some(FrameSurfaceError { FrameSurfaceErrorKind::ProtocolFailure });
-    }
+    static auto DefaultError(FrameSurfaceCompletionStatus status) -> Option<FrameSurfaceError>;
 
     bool completed() const noexcept {
         return ! error && (status == FrameSurfaceCompletionStatus::Submitted ||
@@ -216,7 +174,7 @@ public:
     FrameSurfaceCompletionCapability(FrameSurfaceCompletionCapability&&) noexcept;
     FrameSurfaceCompletionCapability& operator=(FrameSurfaceCompletionCapability&&) noexcept;
 
-    bool valid() const noexcept { return m_owner.is_some() && m_identity.valid(); }
+    bool valid() const noexcept;
 
     FrameSurfaceCompletionResult Submit(int producer_sync_fd);
     FrameSurfaceCompletionResult Abort();
@@ -224,8 +182,7 @@ public:
 private:
     friend class ExSwapchain;
 
-    FrameSurfaceCompletionCapability(ExSwapchainOwner owner, FrameSurfaceIdentity identity)
-        : m_owner(Some(rstd::move(owner))), m_identity(identity) {}
+    FrameSurfaceCompletionCapability(ExSwapchainOwner owner, FrameSurfaceIdentity identity);
 
     Option<ExSwapchainOwner> m_owner;
     FrameSurfaceIdentity     m_identity;
@@ -247,19 +204,9 @@ struct FrameSurfaceAcquireResult {
     FrameSurfaceCompletionCapability completion;
     Option<FrameSurfaceError>        error { DefaultError(status) };
 
-    static auto DefaultError(FrameSurfaceAcquireStatus status) -> Option<FrameSurfaceError> {
-        if (status == FrameSurfaceAcquireStatus::SessionLost)
-            return Some(FrameSurfaceError { FrameSurfaceErrorKind::SessionLost });
-        if (status == FrameSurfaceAcquireStatus::ProtocolError)
-            return Some(FrameSurfaceError { FrameSurfaceErrorKind::ProtocolFailure });
-        return None();
-    }
+    static auto DefaultError(FrameSurfaceAcquireStatus status) -> Option<FrameSurfaceError>;
 
-    bool acquired() const noexcept {
-        return (status == FrameSurfaceAcquireStatus::Acquired ||
-                status == FrameSurfaceAcquireStatus::Suboptimal) &&
-               lease.valid() && completion.valid() && ! error;
-    }
+    bool acquired() const noexcept;
 };
 
 enum class TexTiling
@@ -376,11 +323,7 @@ public:
 protected:
     ExSwapchain() = default;
 
-    FrameSurfaceCompletionCapability MakeCompletionCapability(FrameSurfaceIdentity identity) {
-        auto owner = m_owner.upgrade();
-        if (! owner) return {};
-        return FrameSurfaceCompletionCapability(rstd::move(owner), identity);
-    }
+    FrameSurfaceCompletionCapability MakeCompletionCapability(FrameSurfaceIdentity identity);
 
 private:
     friend class FrameSurfaceCompletionCapability;
@@ -391,50 +334,10 @@ private:
     virtual FrameSurfaceCompletionResult AbortRenderTarget(FrameSurfaceIdentity identity) = 0;
 };
 
-inline FrameSurfaceCompletionCapability::~FrameSurfaceCompletionCapability() {
-    if (valid()) (void)Abort();
-}
 
-inline FrameSurfaceCompletionCapability::FrameSurfaceCompletionCapability(
-    FrameSurfaceCompletionCapability&& other) noexcept
-    : m_owner(rstd::move(other.m_owner)), m_identity(other.m_identity) {
-    other.m_identity = {};
-}
 
-inline FrameSurfaceCompletionCapability&
-FrameSurfaceCompletionCapability::operator=(FrameSurfaceCompletionCapability&& other) noexcept {
-    if (this == &other) return *this;
-    if (valid()) (void)Abort();
-    m_owner          = rstd::move(other.m_owner);
-    m_identity       = other.m_identity;
-    other.m_identity = {};
-    return *this;
-}
 
-inline FrameSurfaceCompletionResult FrameSurfaceCompletionCapability::Submit(int producer_sync_fd) {
-#if defined(_WIN32)
-    if (producer_sync_fd >= 0)
-        return { .status = FrameSurfaceCompletionStatus::ProtocolError, .identity = m_identity };
-#endif
-    if (! valid()) {
-#if !defined(_WIN32)
-        if (producer_sync_fd >= 0) ::close(producer_sync_fd);
-#endif
-        return {};
-    }
-    auto owner    = m_owner.take().unwrap();
-    auto identity = m_identity;
-    m_identity    = {};
-    return owner->AsSwapchain().CompleteRendered(identity, producer_sync_fd);
-}
 
-inline FrameSurfaceCompletionResult FrameSurfaceCompletionCapability::Abort() {
-    if (! valid()) return {};
-    auto owner    = m_owner.take().unwrap();
-    auto identity = m_identity;
-    m_identity    = {};
-    return owner->AsSwapchain().AbortRenderTarget(identity);
-}
 
 namespace vulkan
 {
@@ -558,37 +461,18 @@ struct ExImageParameters {
 // Swapchain/ExSwapchain.hpp). These free helpers replace the conversion
 // ctors that used to live on it — those ctors needed module-attached
 // Allocated/Ex types which can't be visible in classic purview.
-inline ImageParameters ToImageParameters(const ExImageParameters& o) noexcept {
-    ImageParameters out;
-    out.handle       = *o.handle;
-    out.view         = *o.view;
-    out.sampler      = *o.sampler;
-    out.extent       = o.extent;
-    out.mipmap_level = o.mipmap_level;
-    out.generation   = o.generation;
-    return out;
-}
+ImageParameters ToImageParameters(const ExImageParameters& o) noexcept;
 
 struct ImageSlotsRef {
     Vec<ImageParameters> slots;
 
     rstd::ptrdiff_t active { 0 };
-    auto            active_slot() const -> usize {
-        return active < 0 || active >= static_cast<rstd::ptrdiff_t>(slots.len().to_primitive())
-                   ? usize()
-                   : usize(active);
-    }
+    auto            active_slot() const -> usize;
     auto& getActive() const { return slots[active_slot()]; }
     ImageSlotsRef();
     ~ImageSlotsRef();
-    ImageSlotsRef(const ImageSlotsRef& other): slots(other.slots.clone()), active(other.active) {}
-    ImageSlotsRef& operator=(const ImageSlotsRef& other) {
-        if (this != &other) {
-            slots  = other.slots.clone();
-            active = other.active;
-        }
-        return *this;
-    }
+    ImageSlotsRef(const ImageSlotsRef& other);
+    ImageSlotsRef& operator=(const ImageSlotsRef& other);
     ImageSlotsRef(ImageSlotsRef&&) noexcept            = default;
     ImageSlotsRef& operator=(ImageSlotsRef&&) noexcept = default;
 };
@@ -841,10 +725,7 @@ public:
     const auto& device() const { return m_device; }
     const auto& handle() const { return m_device; }
     auto        lost() const -> bool { return __atomic_load_n(&m_lost, __ATOMIC_ACQUIRE); }
-    auto        observe_result(VkResult result) const -> VkResult {
-        if (result == VK_ERROR_DEVICE_LOST) __atomic_store_n(&m_lost, true, __ATOMIC_RELEASE);
-        return result;
-    }
+    auto        observe_result(VkResult result) const -> VkResult;
     const auto&                  gpu() const { return m_gpu; }
     const vvk::InstanceDispatch& instance_dispatch() const { return *m_instance_dispatch; }
     VkInstance                   instance_handle() const { return m_instance; }
@@ -858,10 +739,7 @@ public:
     const auto& limits() const { return m_limits; }
     const auto& memory_allocator() const { return m_allocator; }
     auto        create_buffer(const VkBufferCreateInfo& info, vvk::MemoryRequest request = {}) const
-        -> Result<vvk::AllocatedBuffer, vvk::MemoryError> {
-        request.usage_tag = buffer_memory_tag;
-        return m_allocator.create_buffer(info, request);
-    }
+        -> Result<vvk::AllocatedBuffer, vvk::MemoryError>;
     const auto& cmd_pool() const { return m_command_pool; }
     const auto& swapchain() const { return m_swapchain; }
     auto swapchain_image_pixel_bytes() const -> VkDeviceSize {
@@ -917,29 +795,8 @@ private:
 
 // ---------- Util.hpp ----------
 
-inline bool CreateStagingBuffer(const vvk::MemoryAllocator& allocator, VkDeviceSize size,
-                                AllocatedBufferParameters& buffer) {
-    VkBufferCreateInfo ci {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = nullptr,
-        .size  = size,
-        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    };
-    buffer.req_size = ci.size;
-
-    auto request      = vvk::MemoryRequest::Upload();
-    request.usage_tag = buffer_memory_tag;
-    auto allocated    = allocator.create_buffer(ci, request);
-    if (allocated.is_err()) {
-        const auto error = allocated.unwrap_err_unchecked();
-        rstd_error("staging allocation failed: kind={}, vk={}",
-                   static_cast<int>(error.kind),
-                   static_cast<int>(error.api_result));
-        return false;
-    }
-    buffer.handle = allocated.unwrap_unchecked();
-    return true;
-}
+bool CreateStagingBuffer(const vvk::MemoryAllocator& allocator, VkDeviceSize size,
+                                AllocatedBufferParameters& buffer);
 
 // ---------- BufferManager.hpp ----------
 
@@ -1006,42 +863,15 @@ struct BufferUploadRange {
 class BufferUploadSnapshot {
     Option<Arc<Vec<BufferUploadRange>>> ranges_;
     friend class BufferManager;
-    explicit BufferUploadSnapshot(Vec<BufferUploadRange> ranges)
-        : ranges_(Some(Arc<Vec<BufferUploadRange>>::make(rstd::move(ranges)))) {}
+    explicit BufferUploadSnapshot(Vec<BufferUploadRange> ranges);
 
 public:
     BufferUploadSnapshot() = default;
-    auto clone() const -> BufferUploadSnapshot {
-        BufferUploadSnapshot result;
-        result.ranges_ = ranges_.clone();
-        return result;
-    }
+    auto clone() const -> BufferUploadSnapshot;
     auto writes() const -> slice<BufferUploadRange> {
         return ranges_ ? (*ranges_)->as_slice() : slice<BufferUploadRange> {};
     }
-    auto ranges(rstd::uint64_t allocation) const -> slice<BufferUploadRange> {
-        auto  values = writes();
-        usize low {}, high = values.len();
-        while (low < high) {
-            auto middle = low + (high - low) / usize(2);
-            if (values[middle].allocation < allocation)
-                low = middle + usize(1);
-            else
-                high = middle;
-        }
-        auto first = low;
-        high       = values.len();
-        while (low < high) {
-            auto middle = low + (high - low) / usize(2);
-            if (values[middle].allocation <= allocation)
-                low = middle + usize(1);
-            else
-                high = middle;
-        }
-        if (first == low) return {};
-        return slice<BufferUploadRange>::from_raw_parts(values.as_raw_ptr() + first.to_primitive(),
-                                                        low - first);
-    }
+    auto ranges(rstd::uint64_t allocation) const -> slice<BufferUploadRange>;
 };
 struct BufferUploadWrite {
     BufferAllocation allocation;
@@ -1192,17 +1022,7 @@ struct DescriptorSetInfo {
 
     Vec<VkDescriptorSetLayoutBinding> bindings;
 
-    auto clone() const -> DescriptorSetInfo {
-        auto cloned = Vec<VkDescriptorSetLayoutBinding>::with_capacity(bindings.len());
-        for (const auto& binding : bindings) {
-            auto copied = binding;
-            cloned.push(rstd::move(copied));
-        }
-        return DescriptorSetInfo {
-            .push_descriptor = push_descriptor,
-            .bindings        = rstd::move(cloned),
-        };
-    }
+    auto clone() const -> DescriptorSetInfo;
 };
 
 class GraphicsPipeline {
@@ -1300,67 +1120,11 @@ class LocalExSwapchain final : public ::vrento::ExSwapchain,
                                public ::vrento::TripleSwapchain<::vrento::ExHandle> {
 public:
     LocalExSwapchain(rstd::array<LocalExHandle, 3> handles, VkExtent2D ext,
-                     rstd::uint32_t queue_family)
-        : m_handles(rstd::move(handles)), m_extent(ext), m_queue_family(queue_family) {
-        int index = 0;
-        for (auto& h : m_handles) {
-            auto& handle         = h.handle;
-            handle               = ::vrento::ExHandle(index++);
-            handle.width         = (i32)h.image.extent.width;
-            handle.height        = (i32)h.image.extent.height;
-            handle.fd            = h.image.fd;
-            handle.size          = usize(h.image.mem_reqs.size);
-            handle.drm_fourcc    = h.image.drm_fourcc;
-            handle.drm_modifier  = h.image.drm_modifier;
-            handle.plane0_offset = h.image.plane0_offset;
-            handle.plane0_stride = h.image.plane0_stride;
-        }
-        m_presented.store(&m_handles[usize()].handle);
-        m_ready.store(&m_handles[usize(1)].handle);
-        m_inprogress.store(&m_handles[usize(2)].handle);
-    }
+                     rstd::uint32_t queue_family);
 
-    ~LocalExSwapchain() override {
-        int fd = m_last_sync_fd.exchange(-1, Ordering::AcqRel);
-        if (fd >= 0) ::close(fd);
-    }
+    ~LocalExSwapchain() override;
 
-    ::vrento::FrameSurfaceAcquireResult acquireRenderTarget() override {
-        if (m_surface_pending) {
-            return { .status = ::vrento::FrameSurfaceAcquireStatus::Busy };
-        }
-        const u32 slot_index     = rstd::as_cast<u32>(this->getInprogress()->id());
-        const u64 acquire_serial = m_next_acquire_serial;
-        if (acquire_serial == u64()) {
-            return { .status = ::vrento::FrameSurfaceAcquireStatus::ProtocolError,
-                     .error  = Some(FrameSurfaceError { FrameSurfaceErrorKind::SerialExhausted }) };
-        }
-        ++m_next_acquire_serial;
-        ::vrento::FrameSurfaceLease lease {
-            .identity = { .owner_generation = u64(1),
-                          .image_index      = slot_index,
-                          .acquire_serial   = acquire_serial },
-            .reuse    = { .kind = ::vrento::FrameSurfaceReuseKind::QueueOrdered },
-            .image    = ToImageParameters(m_handles.at(rstd::as_cast<usize>(slot_index)).image),
-            .format   = VK_FORMAT_R8G8B8A8_UNORM,
-            .initial_layout       = VK_IMAGE_LAYOUT_GENERAL,
-            .initial_queue_family = m_queue_family,
-            .acquire              = { .kind = ::vrento::FrameSurfaceAcquireKind::QueueOrdered },
-            .final_layout         = VK_IMAGE_LAYOUT_GENERAL,
-            .final_queue_family   = m_queue_family,
-            .discard_content      = true,
-        };
-        if (! lease.valid()) {
-            return { .status = ::vrento::FrameSurfaceAcquireStatus::ProtocolError,
-                     .error  = Some(FrameSurfaceError { FrameSurfaceErrorKind::InvalidLease }) };
-        }
-        m_surface_pending  = true;
-        m_pending_identity = lease.identity;
-        auto completion    = MakeCompletionCapability(lease.identity);
-        return { .status     = ::vrento::FrameSurfaceAcquireStatus::Acquired,
-                 .lease      = rstd::move(lease),
-                 .completion = rstd::move(completion) };
-    }
+    ::vrento::FrameSurfaceAcquireResult acquireRenderTarget() override;
 
     int takeLastFrameSyncFd() override { return m_last_sync_fd.exchange(-1, Ordering::AcqRel); }
 
@@ -1377,17 +1141,7 @@ public:
 
     bool ready() const override { return true; }
 
-    void setOnReadyChanged(Option<::vrento::ExSwapchainReadyCallback> cb) override {
-        if (cb) {
-            ::vrento::ExSwapchainReadyEvent e {
-                .ready  = true,
-                .width  = m_extent.width,
-                .height = m_extent.height,
-                .format = VK_FORMAT_R8G8B8A8_UNORM,
-            };
-            (*cb)->operator()(e);
-        }
-    }
+    void setOnReadyChanged(Option<::vrento::ExSwapchainReadyCallback> cb) override;
 
 protected:
     Atomic<::vrento::ExHandle*>& presented() override { return m_presented; }
@@ -1396,40 +1150,10 @@ protected:
 
 private:
     ::vrento::FrameSurfaceCompletionResult CompleteRendered(::vrento::FrameSurfaceIdentity identity,
-                                                            int acquire_sync_fd) override {
-        if (! m_surface_pending) {
-            if (acquire_sync_fd >= 0) ::close(acquire_sync_fd);
-            return { .status   = ::vrento::FrameSurfaceCompletionStatus::NotPending,
-                     .identity = identity };
-        }
-        if (identity != m_pending_identity) {
-            if (acquire_sync_fd >= 0) ::close(acquire_sync_fd);
-            return { .status   = ::vrento::FrameSurfaceCompletionStatus::StaleIdentity,
-                     .identity = identity };
-        }
-        m_surface_pending  = false;
-        m_pending_identity = {};
-        int old            = m_last_sync_fd.exchange(acquire_sync_fd, Ordering::AcqRel);
-        if (old >= 0) ::close(old);
-        this->renderFrame();
-        return { .status   = ::vrento::FrameSurfaceCompletionStatus::Submitted,
-                 .identity = identity };
-    }
+                                                            int acquire_sync_fd) override;
 
     ::vrento::FrameSurfaceCompletionResult
-    AbortRenderTarget(::vrento::FrameSurfaceIdentity identity) override {
-        if (! m_surface_pending) {
-            return { .status   = ::vrento::FrameSurfaceCompletionStatus::NotPending,
-                     .identity = identity };
-        }
-        if (identity != m_pending_identity) {
-            return { .status   = ::vrento::FrameSurfaceCompletionStatus::StaleIdentity,
-                     .identity = identity };
-        }
-        m_surface_pending  = false;
-        m_pending_identity = {};
-        return { .status = ::vrento::FrameSurfaceCompletionStatus::Aborted, .identity = identity };
-    }
+    AbortRenderTarget(::vrento::FrameSurfaceIdentity identity) override;
 
     rstd::array<LocalExHandle, 3>  m_handles;
     Atomic<::vrento::ExHandle*>    m_presented { nullptr };

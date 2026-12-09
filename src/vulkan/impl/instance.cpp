@@ -8,7 +8,7 @@ module;
 #    include <vulkan/vulkan_metal.h>
 #endif
 
-module vrento:vulkan.impl.instance;
+module vrento;
 
 import :vulkan.api;
 

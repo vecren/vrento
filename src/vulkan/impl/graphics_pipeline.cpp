@@ -5,7 +5,7 @@ module;
 
 #include "vvk/macros.hpp"
 
-module vrento:vulkan.impl.graphics_pipeline;
+module vrento;
 
 import :vulkan.api;
 import :types.shader;

@@ -1,5 +1,5 @@
 export module vrento:vulkan.host_buffer;
-export import :vulkan.graph;
+import :vulkan.graph;
 import rstd;
 
 using namespace rstd::prelude;

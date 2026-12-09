@@ -1,5 +1,5 @@
 export module vrento:vulkan.gpu_buffer;
-export import :vulkan.texture;
+import :vulkan.texture;
 import :vulkan.graph;
 import rstd;
 using namespace rstd::prelude;

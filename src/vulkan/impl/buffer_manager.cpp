@@ -3,7 +3,7 @@ module;
 #include <rstd/macro.hpp>
 #include "vvk/macros.hpp"
 
-module vrento:vulkan.impl.buffer_manager;
+module vrento;
 
 import :vulkan.api;
 

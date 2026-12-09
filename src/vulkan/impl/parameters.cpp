@@ -1,6 +1,6 @@
 module;
 
-module vrento:vulkan.impl.parameters;
+module vrento;
 
 import :vulkan.api;
 

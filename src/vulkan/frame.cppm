@@ -1,5 +1,5 @@
 export module vrento:vulkan.frame;
-export import :vulkan.renderer;
+import :vulkan.renderer;
 import :resource_registry.system;
 import rstd;
 

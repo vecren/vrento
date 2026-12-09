@@ -1,5 +1,6 @@
 export module vrento:vulkan.graph_surface;
-export import :vulkan.graphics_scope;
+import :vulkan.graphics_scope;
+import :vulkan.graph;
 import rstd;
 import :resource_registry.external;
 

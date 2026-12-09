@@ -1,7 +1,7 @@
 module;
 #include <rstd/macro.hpp>
 
-module vrento:vulkan.impl.texture_format;
+module vrento;
 
 import :vulkan.api;
 import :types.texture;
