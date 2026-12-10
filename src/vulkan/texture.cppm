@@ -506,6 +506,7 @@ class TextureContext {
         tex::SubmissionToken     completion;
     };
     Vec<ProducerPending> producers_;
+    Vec<bool>            ready_producers_;
     tex::Serial          next_submission_ {};
     bool                 failed_ {};
     explicit TextureContext(Arc<QueueSignal> signal, Option<Box<dyn<NativeQueueSubmit>>> submitter)

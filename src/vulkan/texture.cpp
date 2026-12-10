@@ -1694,11 +1694,15 @@ auto TextureContext::Poll() -> Result<empty, tex::Error> {
         }
         ready_work.push(bool(completed));
     }
-    Vec<bool> ready_producers;
-    for (auto& producer : producers_) {
+    ready_producers_.clear();
+    ready_producers_.reserve(producers_.len());
+    bool has_completed_producer = false;
+    for (const auto& producer : producers_) {
         auto ready = producer.completion.poll();
         if (ready.is_err()) return Err(ready.unwrap_err());
-        ready_producers.push(bool(ready.unwrap()));
+        const bool completed = ready.unwrap();
+        ready_producers_.push(bool(completed));
+        has_completed_producer |= completed;
     }
     for (usize i {}; i < pending_.len(); ++i) {
         if (! ready_work[i]) {
@@ -1708,10 +1712,10 @@ auto TextureContext::Poll() -> Result<empty, tex::Error> {
     }
     pending_        = rstd::move(keep);
     pending_values_ = rstd::move(values);
-    Vec<ProducerPending> producers;
-    for (usize i {}; i < producers_.len(); ++i)
-        if (! ready_producers[i]) producers.push(rstd::move(producers_[i]));
-    producers_ = rstd::move(producers);
+    if (has_completed_producer) {
+        usize index {};
+        producers_.retain([&](const auto&) { return ! ready_producers_[index++]; });
+    }
     return Ok(empty {});
 }
 auto TextureContext::wait(const tex::SubmissionToken& token, tex::Serial timeout)

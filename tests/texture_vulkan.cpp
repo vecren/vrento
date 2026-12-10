@@ -1210,6 +1210,43 @@ TEST(TextureVulkan, ContinuousProducer) {
     rstd_assert(dropped == 4);
     rstd_assert(session.validation_errors() == 0);
 }
+TEST(TextureVulkan, ProducersRetireOutOfOrder) {
+    unsigned first_dropped {}, middle_dropped {}, last_dropped {};
+    auto session  = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context  = vk::TextureContext::create(session).unwrap();
+    auto timeline = semaphore(session, true);
+    tex::TextureDesc desc;
+    desc.extent = { 4, 4 };
+    desc.usage  = tex::Usage::Sampled | tex::Usage::TransferDestination;
+
+    auto enqueue = [&](tex::Serial value, unsigned& dropped) {
+        auto texture = context.CreateTexture(desc).unwrap();
+        auto view    = context.CreateView(texture, {}).unwrap();
+        auto owner   = rstd::sync::Arc<dyn<rstd::any::Any>>::make(ProducerOwner(session, dropped));
+        auto write   = context.BeginProducerWrite({ .view = view, .owner = rstd::move(owner) }).unwrap();
+        auto done    = context.ImportDependency(*timeline->semaphore, value, pin(timeline)).unwrap();
+        context.CommitProducerWrite(write, rstd::move(done)).unwrap();
+    };
+    enqueue(2, first_dropped);
+    enqueue(1, middle_dropped);
+    enqueue(3, last_dropped);
+
+    host_signal(session, *timeline->semaphore, 1);
+    context.Poll().unwrap();
+    context.Poll().unwrap();
+    EXPECT_EQ(first_dropped, 0u);
+    EXPECT_EQ(middle_dropped, 1u);
+    EXPECT_EQ(last_dropped, 0u);
+    EXPECT_TRUE(context.hasPendingSubmissions());
+
+    host_signal(session, *timeline->semaphore, 3);
+    context.Poll().unwrap();
+    EXPECT_EQ(first_dropped, 1u);
+    EXPECT_EQ(middle_dropped, 1u);
+    EXPECT_EQ(last_dropped, 1u);
+    EXPECT_FALSE(context.hasPendingSubmissions());
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
 TEST(TextureVulkan, SurfaceLeaseRecording) {
     auto             session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto             context = vk::TextureContext::create(session).unwrap();
