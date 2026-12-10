@@ -24,12 +24,12 @@ struct BufferAccess {
     explicit BufferAccess(VkDeviceSize bytes) { ranges.push({ 0, bytes }); }
 };
 struct GpuBufferState {
-    DeviceSession                    session;
-    vvk::AllocatedBuffer             allocation;
-    VkBufferUsageFlags               usage;
-    VkDeviceSize                     bytes;
-    tex::Identity                    identity;
-    rstd::sync::Mutex<BufferAccess>   access;
+    DeviceSession                   session;
+    vvk::AllocatedBuffer            allocation;
+    VkBufferUsageFlags              usage;
+    VkDeviceSize                    bytes;
+    tex::Identity                   identity;
+    rstd::sync::Mutex<BufferAccess> access;
     GpuBufferState(DeviceSession owner, vvk::AllocatedBuffer value, VkDeviceSize bytes,
                    VkBufferUsageFlags flags)
         : session(rstd::move(owner)),
@@ -55,8 +55,8 @@ struct BufferReadReservation {
     ~BufferReadReservation() { release(); }
 };
 struct BufferTransaction {
-    Arc<GpuBufferState>             state;
-    tex::Serial                     recording;
+    Arc<GpuBufferState> state;
+    tex::Serial         recording;
     struct Commands {
         Vec<BufferRangeState>           ranges;
         Vec<Arc<BufferReadReservation>> readers;
@@ -68,7 +68,7 @@ struct BufferTransaction {
         : state(rstd::move(owner)), recording(id), commands { rstd::move(ranges) } {}
     void Commit(tex::SubmissionToken token) const {
         {
-            auto access = state->access.lock().unwrap();
+            auto access      = state->access.lock().unwrap();
             access->ranges   = rstd::move(commands.ranges);
             access->last_use = rstd::move(token);
             if (commands.written) ++access->revision;
@@ -110,16 +110,18 @@ struct GpuBufferUse {
 class GpuBuffer {
     Arc<GpuBufferState> state_;
     explicit GpuBuffer(Arc<GpuBufferState> state): state_(rstd::move(state)) {}
-    auto transaction(tex::Submission& work, bool write = false) const -> Result<Arc<BufferTransaction>, tex::Error> {
+    auto transaction(tex::Submission& work, bool write = false) const
+        -> Result<Arc<BufferTransaction>, tex::Error> {
         auto native = texture_recording(work, state_->session);
         if (native.is_err()) return Err(native.unwrap_err());
-        auto recording = native.unwrap();
+        auto                  recording = native.unwrap();
         Vec<BufferRangeState> ranges;
-        tex::SubmissionToken last_use;
+        tex::SubmissionToken  last_use;
         {
             auto access = state_->access.lock().unwrap();
             if (access->uncertain) return Err(tex::Error { tex::ErrorKind::Closed });
-            if ((access->recording && access->recording != recording->identity) || (write && access->readers))
+            if ((access->recording && access->recording != recording->identity) ||
+                (write && access->readers))
                 return Err(tex::Error { tex::ErrorKind::Busy });
             if (write && access->revision == ~tex::Serial {})
                 return Err(tex::Error { tex::ErrorKind::Invalid });
@@ -129,11 +131,12 @@ class GpuBuffer {
                     Arc<GpuBufferState>::ptr_eq(existing.unwrap()->transaction->state, state_))
                     return Ok(existing.unwrap()->transaction.clone());
             }
-            ranges = access->ranges.clone();
-            last_use = access->last_use;
+            ranges            = access->ranges.clone();
+            last_use          = access->last_use;
             access->recording = recording->identity;
         }
-        auto value = Arc<BufferTransaction>::make(state_.clone(), recording->identity, rstd::move(ranges));
+        auto value =
+            Arc<BufferTransaction>::make(state_.clone(), recording->identity, rstd::move(ranges));
         if (last_use.valid()) {
             auto waited = work.commands()->Wait(rstd::move(last_use), tex::Stages::All);
             if (waited.is_err()) return Err(waited.unwrap_err());
@@ -169,7 +172,9 @@ public:
     auto size() const -> VkDeviceSize { return state_->bytes; }
     auto native() const -> VkBuffer { return state_->allocation.handle(); }
     auto session() const -> const DeviceSession& { return state_->session; }
-    auto content_revision() const -> tex::Serial { return state_->access.lock().unwrap()->revision; }
+    auto content_revision() const -> tex::Serial {
+        return state_->access.lock().unwrap()->revision;
+    }
     auto reserve_read() const -> Result<Arc<BufferReadReservation>, tex::Error> {
         auto access = state_->access.lock().unwrap();
         if (state_->session.lost() || access->uncertain || access->recording)

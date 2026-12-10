@@ -39,15 +39,15 @@ struct Lease {
     ~Lease() {
         if (active) ++state->lock().unwrap()->leases_destroyed;
     }
-    void                   KeepAlive() const {}
+    void        KeepAlive() const {}
     SharedState state;
-    bool                   active { true };
+    bool        active { true };
 };
 
 struct System {
     SharedState state;
-    u32                    index;
-    void                   Update(ref<FrameContext> frame) {
+    u32         index;
+    void        Update(ref<FrameContext> frame) {
         rstd_assert(frame->index > u64());
         state->lock().unwrap()->order.push(u32(index));
     }
@@ -88,7 +88,7 @@ struct Source {
         return Some(Box<dyn<UniformBindingLease>>::make(Lease(state.clone())));
     }
     SharedState state;
-    bool                   active { true };
+    bool        active { true };
 };
 
 } // namespace vrento_test::uniform
@@ -330,13 +330,13 @@ static void BindingRetriesAndOwnsSources() {
                                ShaderMatrixConvention::ColumnVector,
                                ShaderMatrixAbi::NativeSpirv);
         rstd_assert(state->lock().unwrap()->leases_created == u32(1));
-        FrameContext   frame;
-        Resources      resources;
-        auto           resource_view = dyn<UniformResourceView>::from_ref(resources);
-        Context context { ref<FrameContext>::from_raw_parts(&frame), resource_view.as_ref() };
-        auto    view = dyn<UniformUpdateContext>::from_ref(context);
-        Writer  writer;
-        auto    sink = dyn<resource::BufferContentWriter>::from_ref(writer);
+        FrameContext frame;
+        Resources    resources;
+        auto         resource_view = dyn<UniformResourceView>::from_ref(resources);
+        Context      context { ref<FrameContext>::from_raw_parts(&frame), resource_view.as_ref() };
+        auto         view = dyn<UniformUpdateContext>::from_ref(context);
+        Writer       writer;
+        auto         sink = dyn<resource::BufferContentWriter>::from_ref(writer);
         rstd_assert(binding.Update(view.as_ref(), sink.as_mut_ref()).is_ok());
         rstd_assert(writer.calls == u32(1));
         rstd_assert(binding.Update(view.as_ref(), sink.as_mut_ref()).is_ok());

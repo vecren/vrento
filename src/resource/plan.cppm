@@ -45,9 +45,9 @@ struct BufferPlanEntry {
 };
 
 struct ShaderPlanEntry {
-    ShaderUseHandle handle;
-    ShaderRequest   request;
-    u32             version { 0 };
+    ShaderUseHandle                         handle;
+    ShaderRequest                           request;
+    u32                                     version { 0 };
     Option<rstd::sync::Arc<ShaderArtifact>> artifact;
 };
 

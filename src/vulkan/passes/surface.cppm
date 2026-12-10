@@ -23,14 +23,12 @@ struct DeclaredSurfaceOutput {
     PassInput           transfer, release;
     fg::ResourceVersion output;
 };
-auto declare_surface_output(fg::FrameGraphBuilder& graph, PassId transfer_id,
-                                   PassId release_id, pass::ContentRef source,
-                                   pass::ContentRef target, GraphSerial revision = 1)
-    -> Result<DeclaredSurfaceOutput, GraphError>;
-auto declare_surface_output(fg::FrameGraphBuilder& graph, PassId transfer_id,
-                                   PassId release_id, fg::ResourceVersion source,
-                                   fg::ResourceVersion target, GraphSerial revision = 1)
-    -> Result<DeclaredSurfaceOutput, GraphError>;
+auto declare_surface_output(fg::FrameGraphBuilder& graph, PassId transfer_id, PassId release_id,
+                            pass::ContentRef source, pass::ContentRef target,
+                            GraphSerial revision = 1) -> Result<DeclaredSurfaceOutput, GraphError>;
+auto declare_surface_output(fg::FrameGraphBuilder& graph, PassId transfer_id, PassId release_id,
+                            fg::ResourceVersion source, fg::ResourceVersion target,
+                            GraphSerial revision = 1) -> Result<DeclaredSurfaceOutput, GraphError>;
 struct SurfacePass {
     using FrameData = SurfaceFrameData;
     PassExecutionInfo declaration;

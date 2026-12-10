@@ -168,22 +168,23 @@ auto FakeQueue::Submit(Submission work) -> Result<SubmissionToken, Error> {
     auto value = progress->submitted.fetch_add(1) + 1;
     BackendAccess::Submitted(work);
     pending.push(rstd::move(work));
-    return Ok(SubmissionToken(rstd::sync::Arc<dyn<Dependency>>::make(
-        FakeDependency { progress.clone(), value })));
+    return Ok(SubmissionToken(
+        rstd::sync::Arc<dyn<Dependency>>::make(FakeDependency { progress.clone(), value })));
 }
 TEST(Texture, UploadPayloadSharesAllocatorOwnedBytes) {
     using rstd::alloc::SharedPoolAllocator;
     using rstd::alloc::VirtualMemoryAllocator;
-    auto allocator = SharedPoolAllocator::try_make({}, VirtualMemoryAllocator {}).unwrap();
-    const auto before = allocator.statistics().live_bytes;
+    auto       allocator = SharedPoolAllocator::try_make({}, VirtualMemoryAllocator {}).unwrap();
+    const auto before    = allocator.statistics().live_bytes;
     {
-        auto buffer = rstd::bytes::BytesMut::try_with_capacity_in(usize(4), allocator.clone()).unwrap();
+        auto buffer =
+            rstd::bytes::BytesMut::try_with_capacity_in(usize(4), allocator.clone()).unwrap();
         buffer.resize(usize(4), u8(17));
-        auto bytes = buffer.freeze();
-        const auto *address = bytes.data();
+        auto                 bytes   = buffer.freeze();
+        const auto*          address = bytes.data();
         TextureUploadPayload payload(rstd::move(bytes));
-        auto shared = payload.clone();
-        payload = {};
+        auto                 shared = payload.clone();
+        payload                     = {};
         EXPECT_EQ(shared.as_slice().as_raw_ptr(), address);
         EXPECT_EQ(shared[usize(3)], u8(17));
         EXPECT_GT(allocator.statistics().live_bytes, before);
@@ -276,8 +277,8 @@ TEST(Texture, PublicApi) {
     rstd_assert(! receipt.submitted());
     auto token = submission_api->Submit(rstd::move(work)).unwrap();
     rstd_assert(! work.valid() && receipt.submitted() && ! token.poll().unwrap());
-    auto copied_token      = token;
-    token                  = {};
+    auto copied_token = token;
+    token             = {};
     queue.progress->failed.store(true);
     rstd_assert(copied_token.poll().unwrap_err().kind == ErrorKind::Backend);
     rstd_assert(submission_api->Poll().is_err() && dropped == 1);
@@ -295,7 +296,7 @@ TEST(Texture, PublicApi) {
     rstd_assert(released == 0);
     kept = None();
     rstd_assert(released == 1);
-    auto oversized = rstd::sync::Arc<Image>::make();
+    auto oversized                              = rstd::sync::Arc<Image>::make();
     oversized.get_mut().unwrap()->header.format = TextureFormat::RGBA32F;
     vrento::Image::Slot oversized_slot;
     oversized_slot.width = oversized_slot.height = 0x7fffffff;
@@ -383,8 +384,8 @@ TEST(Texture, ImageUploadsOwnEveryMipPayload) {
     auto                api = dyn<TextureDevice>::from_ref(device);
     ImagePrepareContext preparer(api.as_mut_ref());
     for (auto format : array<TextureFormat, 2> { TextureFormat::RGBA8, TextureFormat::BC1 }) {
-        auto layout          = format_layout(format);
-        auto image = rstd::sync::Arc<Image>::make();
+        auto layout                             = format_layout(format);
+        auto image                              = rstd::sync::Arc<Image>::make();
         image.get_mut().unwrap()->header.format = format;
         unsigned released {};
         for (Count slot_index {}; slot_index < 2; ++slot_index) {
@@ -443,18 +444,19 @@ TEST(Texture, ImageUploadsOwnEveryMipPayload) {
     }
 }
 TEST(Texture, ImageUploadsRejectMismatchedPayloads) {
-    FakeDevice          device;
-    auto                api = dyn<TextureDevice>::from_ref(device);
-    ImagePrepareContext preparer(api.as_mut_ref());
+    FakeDevice               device;
+    auto                     api = dyn<TextureDevice>::from_ref(device);
+    ImagePrepareContext      preparer(api.as_mut_ref());
     array<rstd::uint8_t, 16> bytes {};
     for (auto size : array<int, 4> { -1, 0, 15, 17 }) {
-        auto image = rstd::sync::Arc<Image>::make();
+        auto        image = rstd::sync::Arc<Image>::make();
         Image::Slot slot;
         slot.width = slot.height = 2;
-        slot.mipmaps.push(ImageData { 2, 2, isize(size), ImageDataPtr(bytes.data(), [](rstd::uint8_t*) {}) });
+        slot.mipmaps.push(
+            ImageData { 2, 2, isize(size), ImageDataPtr(bytes.data(), [](rstd::uint8_t*) {
+                        }) });
         image.get_mut().unwrap()->slots.push(rstd::move(slot));
-        EXPECT_EQ(preparer.PrepareImage(rstd::move(image)).unwrap_err().kind,
-                  ErrorKind::Invalid);
+        EXPECT_EQ(preparer.PrepareImage(rstd::move(image)).unwrap_err().kind, ErrorKind::Invalid);
     }
 }
 TEST(Texture, ShaderAccessStages) {
@@ -509,15 +511,15 @@ TEST(Texture, SubmissionOutcomes) {
     auto      replacement  = queue.Begin().unwrap();
     cancelled              = rstd::move(replacement);
     rstd_assert(cancellation.cancelled());
-    auto rejected          = queue.Begin().unwrap();
-    auto rejection         = rejected.receipt();
+    auto rejected  = queue.Begin().unwrap();
+    auto rejection = rejected.receipt();
     queue.progress->failed.store(true);
     rstd_assert(queue.Submit(rstd::move(rejected)).is_err());
     rstd_assert(rejection.cancelled() && ! rejection.submitted());
     queue.progress->failed.store(false);
     queue.progress->uncertain.store(true);
-    int  dropped              = 0;
-    auto possible             = queue.Begin().unwrap();
+    int  dropped  = 0;
+    auto possible = queue.Begin().unwrap();
     possible.retain(DropProbe(dropped));
     auto uncertainty = possible.receipt();
     rstd_assert(queue.Submit(rstd::move(possible)).is_err());

@@ -50,9 +50,12 @@ public:
                 declared_uses.push({ registered.unwrap(), input.usage, input.stages });
             }
             for (const auto& output : uses.outputs) {
-                auto rules = uses.output_rules(output.content.version(), output.range.aspect);
-                auto registered = writer->write(output.content, output.range, rules.reuse,
-                                                rules.available, rules.discarded_aspects);
+                auto rules      = uses.output_rules(output.content.version(), output.range.aspect);
+                auto registered = writer->write(output.content,
+                                                output.range,
+                                                rules.reuse,
+                                                rules.available,
+                                                rules.discarded_aspects);
                 if (registered.is_err()) return Err(registered.unwrap_err());
                 declared_uses.push({ registered.unwrap(), output.usage, output.stages });
             }

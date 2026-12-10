@@ -190,8 +190,8 @@ auto UniformBinding::SetParameters(slice<UniformParameter> parameters)
 auto UniformBinding::Update(ref<dyn<UniformUpdateContext>>              context,
                             mut_ref<dyn<resource::BufferContentWriter>> buffers)
     -> Result<empty, UniformBufferUpdateError> {
-    auto versions = Vec<u64>::with_capacity(m_sources.len());
-    bool changed  = m_dirty;
+    auto        versions = Vec<u64>::with_capacity(m_sources.len());
+    bool        changed  = m_dirty;
     const auto& plan     = *m_plan;
     for (usize index {}; index < plan.sources.len(); ++index) {
         auto        version = plan.sources[index].as_ref()->Version(context);

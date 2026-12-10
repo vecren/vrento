@@ -44,8 +44,8 @@ public:
             auto reused = graph_->reuse_storage(*target);
             if (reused.is_err()) return Err(reused.unwrap_err());
         }
-        auto available = graph_->set_contents_available(*target, contents_available,
-                                                        discarded_aspects);
+        auto available =
+            graph_->set_contents_available(*target, contents_available, discarded_aspects);
         if (available.is_err()) return Err(available.unwrap_err());
         return graph_->write_range(id_, *target, Some(range));
     }

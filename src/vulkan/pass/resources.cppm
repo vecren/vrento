@@ -10,9 +10,9 @@ using rstd::sync::Arc;
 export namespace vrento::vulkan
 {
 class GraphicsCompileResources {
-    DeviceSession                                session_;
+    DeviceSession                                                   session_;
     Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> owner_;
-    PipelineLayoutAssignments                    layouts_;
+    PipelineLayoutAssignments                                       layouts_;
     struct Prepared {
         resource::PipelineUseHandle            use;
         resource_registry::PipelinePreparation value;
@@ -20,17 +20,16 @@ class GraphicsCompileResources {
     rstd::sync::Mutex<Vec<Prepared>> prepared_;
 
 public:
-    GraphicsCompileResources(DeviceSession                                session,
+    GraphicsCompileResources(DeviceSession session,
                              Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> owner,
-                             PipelineLayoutAssignments                    layouts)
+                             PipelineLayoutAssignments layouts)
         : session_(rstd::move(session)), owner_(rstd::move(owner)), layouts_(rstd::move(layouts)) {}
     auto session() const -> const DeviceSession& { return session_; }
     auto prepared(resource::PipelineUseHandle use) const
         -> Option<resource_registry::PipelinePreparation> {
         auto prepared = prepared_.lock().unwrap();
         for (const auto& entry : *prepared)
-            if (entry.use == use)
-                return Some(entry.value.clone());
+            if (entry.use == use) return Some(entry.value.clone());
         return None();
     }
     auto Prepare(resource::PipelineUseHandle pipeline, resource::RenderPassUseHandle render_pass,
@@ -47,11 +46,11 @@ public:
             auto resources = owner_->lock().unwrap();
             if (state)
                 return resources->PreparePipeline(pipeline,
-                                               render_pass,
-                                               session.device(),
-                                               *state,
-                                               *layout,
-                                               MakeRenderPassResourceDesc(recipe));
+                                                  render_pass,
+                                                  session.device(),
+                                                  *state,
+                                                  *layout,
+                                                  MakeRenderPassResourceDesc(recipe));
             auto request            = recipe.clone();
             request.pipeline_layout = *layout;
             request.raster.depthClampEnable &= session.device().capabilities().depth_clamp;
@@ -64,7 +63,7 @@ public:
             return Err(rstd::move(error));
         }
         if (! result->ready()) return Ok(PendingPreparation {});
-        auto value = result->take_ready();
+        auto value    = result->take_ready();
         auto prepared = prepared_.lock().unwrap();
         prepared->retain([&](const Prepared& entry) {
             return entry.use != pipeline;

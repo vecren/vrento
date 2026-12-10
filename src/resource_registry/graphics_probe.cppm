@@ -63,7 +63,8 @@ class GraphicsProbe {
         "framebuffer.expired"_str, "render_pass.reset"_str, "framebuffer.reset"_str,
         "scope.slot_hit"_str,      "scope.slot_miss"_str,
     };
-    static_assert(sizeof(event_labels_) / sizeof(event_labels_[0]) == unsigned(GraphicsEvent::Count));
+    static_assert(sizeof(event_labels_) / sizeof(event_labels_[0]) ==
+                  unsigned(GraphicsEvent::Count));
 
     struct Totals {
         usize count {};
@@ -130,7 +131,11 @@ class GraphicsProbe {
             const auto window = ++window_;
             rstd::io::eprintln("Vrento graphics_scope recorder={} window={} start_unix_ns={} "
                                "end_unix_ns={} elapsed_ns={} dropped={} drain_errors={}",
-                               id, window, started_unix_ns_, end_unix_ns, elapsed.as_nanos(),
+                               id,
+                               window,
+                               started_unix_ns_,
+                               end_unix_ns,
+                               elapsed.as_nanos(),
                                rstd::exchange(dropped_, usize()),
                                rstd::exchange(drain_errors_, usize()));
             for (unsigned i {}; i < unsigned(GraphicsWork::Count); ++i) {
@@ -141,11 +146,19 @@ class GraphicsProbe {
                 rstd::io::eprintln(
                     "Vrento graphics_scope recorder={} window={} probe={} count={} total_ns={} "
                     "self_ns={} max_ns={}",
-                    id, window, labels_[i], item.count, item.ns, self_ns, item.max_ns);
+                    id,
+                    window,
+                    labels_[i],
+                    item.count,
+                    item.ns,
+                    self_ns,
+                    item.max_ns);
             }
             for (unsigned i {}; i < unsigned(GraphicsEvent::Count); ++i)
                 rstd::io::eprintln("Vrento graphics_scope recorder={} window={} event={} count={}",
-                                   id, window, event_labels_[i],
+                                   id,
+                                   window,
+                                   event_labels_[i],
                                    rstd::exchange(events_[i], usize()));
             prepare_children_ns_ = u128();
         }

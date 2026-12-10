@@ -40,12 +40,11 @@ inline bool UsePreparedTexture(texture::Submission& work, const PreparedTexture&
     if (attachment && ! selected.attachment_view.valid()) return false;
     const auto& view       = attachment ? selected.attachment_view : selected.view;
     const auto  view_range = view.description().range;
-    const auto aspect = attachment ? texture::attachment_aspect(view.texture().description(),
-                                                                 view_range.aspect)
-                                   : view_range.aspect;
-    const auto selected_aspect = range.aspect == VK_IMAGE_ASPECT_COLOR_BIT
-                                     ? aspect
-                                     : texture::Aspect(range.aspect);
+    const auto  aspect =
+        attachment ? texture::attachment_aspect(view.texture().description(), view_range.aspect)
+                   : view_range.aspect;
+    const auto selected_aspect =
+        range.aspect == VK_IMAGE_ASPECT_COLOR_BIT ? aspect : texture::Aspect(range.aspect);
     if (texture::aspect_mask(selected_aspect) & ~texture::aspect_mask(aspect)) return false;
     texture::Range use { selected_aspect,
                          range.base_mip_level.to_primitive(),

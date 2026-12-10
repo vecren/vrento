@@ -68,12 +68,12 @@ public:
     }
 
 private:
-    Vec<TextureSlot>                   m_slots;
-    vulkan::ImageSlotsRef              m_native;
-    Option<Arc<dyn<TextureProducer>>>  m_producer;
+    Vec<TextureSlot>                  m_slots;
+    vulkan::ImageSlotsRef             m_native;
+    Option<Arc<dyn<TextureProducer>>> m_producer;
     struct UploadState {
-        texture::SubmissionToken completion;
-        bool pending {}, recorded {};
+        texture::SubmissionToken           completion;
+        bool                               pending {}, recorded {};
         Option<texture::SubmissionReceipt> receipt;
     };
     rstd::sync::Mutex<UploadState> m_upload;
@@ -182,7 +182,7 @@ class RegistryTextureContext {
     TexturePreparationStatistics statistics_;
 
 public:
-    auto Statistics() const -> TexturePreparationStatistics;
+    auto                   Statistics() const -> TexturePreparationStatistics;
     static constexpr usize MaxPendingContents { 4 };
     static constexpr usize MaxUploadBatches { 3 };
     explicit RegistryTextureContext(vulkan::TextureContext context);

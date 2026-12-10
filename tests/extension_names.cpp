@@ -74,9 +74,9 @@ TEST(ExtensionNames, Selection) {
 
 TEST(ExtensionNames, SwapchainMaintenance) {
     using vrento::vulkan::detail::SelectSwapchainMaintenance;
-    rstd_assert(!SelectSwapchainMaintenance(false, false, false, false).unwrap());
-    rstd_assert(!SelectSwapchainMaintenance(true, false, false, true).unwrap());
-    rstd_assert(!SelectSwapchainMaintenance(true, false, true, false).unwrap());
+    rstd_assert(! SelectSwapchainMaintenance(false, false, false, false).unwrap());
+    rstd_assert(! SelectSwapchainMaintenance(true, false, false, true).unwrap());
+    rstd_assert(! SelectSwapchainMaintenance(true, false, true, false).unwrap());
     rstd_assert(SelectSwapchainMaintenance(true, false, true, true).unwrap());
     rstd_assert(SelectSwapchainMaintenance(true, true, false, true).is_err());
     rstd_assert(SelectSwapchainMaintenance(true, true, true, false).is_err());
@@ -93,7 +93,8 @@ TEST(ExtensionNames, SurfaceMaintenanceDependencies) {
         Extension { false, "VK_KHR_get_surface_capabilities2"_str },
         Extension { false, "VK_EXT_surface_maintenance1"_str },
     };
-    auto without_dependency = SelectInstanceExtensionNames(supported, requested.as_slice()).unwrap();
+    auto without_dependency =
+        SelectInstanceExtensionNames(supported, requested.as_slice()).unwrap();
     rstd_assert(without_dependency.len() == usize(1));
     requested[usize(2)].required = true;
     rstd_assert(SelectInstanceExtensionNames(supported, requested.as_slice()).is_err());
@@ -111,37 +112,42 @@ TEST(ExtensionNames, SurfaceMaintenanceDependencies) {
 
 TEST(IncrementalPresent, OptionalDeviceExtension) {
     using vrento::vulkan::detail::SelectDeviceExtensionNames;
-    const auto swapchain = "VK_KHR_swapchain"_str;
+    const auto swapchain           = "VK_KHR_swapchain"_str;
     const auto incremental_present = "VK_KHR_incremental_present"_str;
-    auto supported = BTreeSet<String>::make();
+    auto       supported           = BTreeSet<String>::make();
     supported.insert(String::make(swapchain));
     array<Extension, 1> requested { Extension { true, swapchain } };
 
-    auto fallback = SelectDeviceExtensionNames(
-        supported, Vec<Extension>::from(requested.as_slice()), true).unwrap();
+    auto fallback =
+        SelectDeviceExtensionNames(supported, Vec<Extension>::from(requested.as_slice()), true)
+            .unwrap();
     rstd_assert(fallback.len() == usize(1));
     rstd_assert(fallback[usize()].as_ref().to_str().unwrap() == swapchain);
 
     supported.insert(String::make(incremental_present));
-    auto enabled = SelectDeviceExtensionNames(
-        supported, Vec<Extension>::from(requested.as_slice()), true).unwrap();
+    auto enabled =
+        SelectDeviceExtensionNames(supported, Vec<Extension>::from(requested.as_slice()), true)
+            .unwrap();
     rstd_assert(enabled.len() == usize(2));
     rstd_assert(enabled[usize()].as_ref().to_str().unwrap() == incremental_present);
 
-    auto offscreen = SelectDeviceExtensionNames(
-        supported, Vec<Extension>::from(requested.as_slice()), false).unwrap();
+    auto offscreen =
+        SelectDeviceExtensionNames(supported, Vec<Extension>::from(requested.as_slice()), false)
+            .unwrap();
     rstd_assert(offscreen.len() == usize(1));
     rstd_assert(offscreen[usize()].as_ref().to_str().unwrap() == swapchain);
 
     array<Extension, 1> standalone { Extension { false, incremental_present } };
-    rstd_assert(SelectDeviceExtensionNames(
-        supported, Vec<Extension>::from(standalone.as_slice()), true).unwrap().is_empty());
+    rstd_assert(
+        SelectDeviceExtensionNames(supported, Vec<Extension>::from(standalone.as_slice()), true)
+            .unwrap()
+            .is_empty());
 }
 
 TEST(IncrementalPresent, IdentityTransforms) {
     using vrento::vulkan::detail::CanUseIncrementalPresent;
     constexpr auto identity = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-    constexpr auto rotated = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+    constexpr auto rotated  = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
     rstd_assert(CanUseIncrementalPresent(true, identity, identity));
     rstd_assert(! CanUseIncrementalPresent(false, identity, identity));
     rstd_assert(! CanUseIncrementalPresent(true, identity, rotated));
@@ -151,7 +157,7 @@ TEST(IncrementalPresent, IdentityTransforms) {
 
 TEST(IncrementalPresent, HeadlessSurface) {
     using namespace vrento::vulkan;
-    Instance instance;
+    Instance            instance;
     array<Extension, 2> instance_extensions {
         Extension { false, "VK_KHR_surface"_str },
         Extension { false, "VK_EXT_headless_surface"_str },
@@ -161,17 +167,17 @@ TEST(IncrementalPresent, HeadlessSurface) {
     if (! instance.supportExt("VK_EXT_headless_surface"_str))
         GTEST_SKIP() << "VK_EXT_headless_surface unavailable";
 
-    const auto& dispatch = instance.inst().Dispatch();
-    const auto create_surface = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
+    const auto& dispatch       = instance.inst().Dispatch();
+    const auto  create_surface = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
         dispatch.resolver(dispatch.instance, "vkCreateHeadlessSurfaceEXT"));
     rstd_assert(create_surface);
     VkHeadlessSurfaceCreateInfoEXT info { VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT };
-    VkSurfaceKHR surface {};
+    VkSurfaceKHR                   surface {};
     rstd_assert(create_surface(*instance.inst(), &info, nullptr, &surface) == VK_SUCCESS);
     instance.setSurface(surface);
 
     array<Extension, 1> device_extensions { Extension { true, "VK_KHR_swapchain"_str } };
-    auto check = [&](const vvk::PhysicalDevice& gpu) {
+    auto                check = [&](const vvk::PhysicalDevice& gpu) {
         return Device::CheckGPU(gpu, device_extensions.as_slice(), surface);
     };
     auto predicate = CheckGpuOp::from_ref(check);
@@ -180,9 +186,9 @@ TEST(IncrementalPresent, HeadlessSurface) {
 
     Device device;
     Device::TryCreate(instance, device_extensions.as_slice(), { 32, 32 }, device).unwrap();
-    const auto extension = "VK_KHR_incremental_present"_str;
+    const auto extension  = "VK_KHR_incremental_present"_str;
     const bool advertised = device.supportExt(extension);
-    bool enabled = false;
+    bool       enabled    = false;
     for (const auto& name : device.enabled_device_extensions())
         enabled |= name.as_ref().to_str().unwrap() == extension;
     rstd_assert(enabled == advertised);
@@ -190,8 +196,8 @@ TEST(IncrementalPresent, HeadlessSurface) {
 
     VkSurfaceCapabilitiesKHR caps {};
     rstd_assert(instance.gpu().GetSurfaceCapabilitiesKHR(surface, caps) == VK_SUCCESS);
-    const bool expected = advertised &&
-        caps.currentTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    const bool expected =
+        advertised && caps.currentTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     rstd_assert(device.swapchain().supports_incremental_present() == expected);
     rstd_assert(device.recreateSwapchainResult(surface, { 64, 64 }) == VK_SUCCESS);
     rstd_assert(device.swapchain().supports_incremental_present() == expected);
@@ -299,19 +305,20 @@ TEST(DeviceSession, OptionalSwapchainMaintenanceWithoutSurface) {
 }
 
 TEST(DeviceSession, SharedQueueAccess) {
-    using Ordering = rstd::sync::atomic::Ordering;
-    using Entered = rstd::sync::atomic::Atomic<u32>;
-    auto session = DeviceSession::create().unwrap();
-    auto entered = rstd::sync::Arc<Entered>::make(u32());
+    using Ordering                                  = rstd::sync::atomic::Ordering;
+    using Entered                                   = rstd::sync::atomic::Atomic<u32>;
+    auto                                    session = DeviceSession::create().unwrap();
+    auto                                    entered = rstd::sync::Arc<Entered>::make(u32());
     Option<rstd::thread::JoinHandle<empty>> worker;
     {
         auto access = session.queue_access();
-        worker = Some(rstd::thread::spawn([shared = DeviceSession(session), entered = entered.clone()] {
-            entered->store(u32(1), Ordering::Release);
-            auto access = shared.queue_access();
-            entered->store(u32(2), Ordering::Release);
-            return empty {};
-        }).unwrap());
+        worker =
+            Some(rstd::thread::spawn([shared = DeviceSession(session), entered = entered.clone()] {
+                     entered->store(u32(1), Ordering::Release);
+                     auto access = shared.queue_access();
+                     entered->store(u32(2), Ordering::Release);
+                     return empty {};
+                 }).unwrap());
         auto start = rstd::time::Instant::now();
         while (entered->load(Ordering::Acquire) == u32() &&
                start.elapsed().as_millis().to_primitive() < 5000)

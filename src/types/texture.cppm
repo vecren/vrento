@@ -50,7 +50,12 @@ enum class CompareOp
     NotEqual,
     Always
 };
-enum class TextureMipmapFilter { None, Nearest, Linear };
+enum class TextureMipmapFilter
+{
+    None,
+    Nearest,
+    Linear
+};
 enum class TextureBorderColor
 {
     TransparentBlack,
@@ -59,13 +64,13 @@ enum class TextureBorderColor
 };
 
 struct TextureSample {
-    TextureWrap        wrapS { TextureWrap::REPEAT };
-    TextureWrap        wrapT { TextureWrap::REPEAT };
-    TextureFilter      magFilter { TextureFilter::NEAREST };
-    TextureFilter      minFilter { TextureFilter::NEAREST };
-    bool               compare_enable { false };
-    CompareOp          compare_op { CompareOp::Never };
-    TextureBorderColor border_color { TextureBorderColor::OpaqueBlack };
+    TextureWrap         wrapS { TextureWrap::REPEAT };
+    TextureWrap         wrapT { TextureWrap::REPEAT };
+    TextureFilter       magFilter { TextureFilter::NEAREST };
+    TextureFilter       minFilter { TextureFilter::NEAREST };
+    bool                compare_enable { false };
+    CompareOp           compare_op { CompareOp::Never };
+    TextureBorderColor  border_color { TextureBorderColor::OpaqueBlack };
     TextureMipmapFilter mipFilter { TextureMipmapFilter::Linear };
 };
 

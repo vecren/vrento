@@ -86,13 +86,13 @@ struct GpuMemoryUsage {
 class DeviceSession {
     struct GraphicsOwner;
     struct State;
-    rstd::sync::Arc<State> state_;
+    rstd::sync::Arc<State>                 state_;
     Option<rstd::sync::Arc<GraphicsOwner>> graphics_;
     explicit DeviceSession(rstd::sync::Arc<State> state);
 
 public:
     class QueueAccess {
-        rstd::sync::Arc<State> owner_;
+        rstd::sync::Arc<State>        owner_;
         rstd::sync::MutexGuard<empty> guard_;
         friend class DeviceSession;
         QueueAccess(rstd::sync::Arc<State> owner, rstd::sync::MutexGuard<empty> guard);
@@ -102,7 +102,7 @@ public:
         QueueAccess(QueueAccess&&) noexcept;
         ~QueueAccess();
         auto operator=(const QueueAccess&) -> QueueAccess& = delete;
-        auto operator=(QueueAccess&&) -> QueueAccess& = delete;
+        auto operator=(QueueAccess&&) -> QueueAccess&      = delete;
     };
     DeviceSession(const DeviceSession& other);
     auto operator=(const DeviceSession& other) -> DeviceSession&;
@@ -110,9 +110,9 @@ public:
     ~DeviceSession();
     auto operator=(DeviceSession&& other) -> DeviceSession&;
 
-    static auto create(DeviceSessionOptions                        options = {},
-                       Option<mut_ref<dyn<SessionSurfaceFactory>>> surface = None(),
-                       Option<rstd::alloc::SharedAllocator> host_allocator = {})
+    static auto create(DeviceSessionOptions                        options        = {},
+                       Option<mut_ref<dyn<SessionSurfaceFactory>>> surface        = None(),
+                       Option<rstd::alloc::SharedAllocator>        host_allocator = {})
         -> Result<DeviceSession, DeviceSessionError>;
     auto valid() const -> bool { return bool(state_); }
     auto lost() const -> bool;

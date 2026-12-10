@@ -39,8 +39,8 @@ struct VulkanPassIO {
             for (auto attachment : attachments)
                 if (*attachment && (**attachment).resource == version.resource &&
                     (**attachment).version == version.version) {
-                    const auto contents = (**attachment).output_contents(aspects);
-                    result.available = contents.available;
+                    const auto contents      = (**attachment).output_contents(aspects);
+                    result.available         = contents.available;
                     result.discarded_aspects = contents.discarded_aspects;
                 }
         }

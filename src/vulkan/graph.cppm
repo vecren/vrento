@@ -33,7 +33,7 @@ struct GraphBindingInfo {
 class GraphBindingFrame {
     friend class GraphTextureBinding;
     friend class GraphBindings;
-    Option<graph_texture::Serial>                  revision_;
+    Option<graph_texture::Serial>                   revision_;
     Option<rstd::sync::Arc<TextureReadReservation>> reservation_;
     const NativeTexture*                            native_ {};
 };
@@ -49,8 +49,7 @@ struct GraphBinding {
             return rstd::trait_call<1>(this);
         }
         auto Use(graph_texture::Submission& work, const PassResourceUse& use,
-                 const GraphBindingFrame& frame) const
-            -> Result<empty, GraphExecutionError> {
+                 const GraphBindingFrame& frame) const -> Result<empty, GraphExecutionError> {
             return rstd::trait_call<2>(this, work, use, frame);
         }
         // None keeps the original binding; mutable access state belongs to this frame.
@@ -74,7 +73,7 @@ class GraphPhysicalSlots {
 class GraphBindings {
     struct Entry {
         Option<rstd::sync::Arc<dyn<GraphBinding>>> binding;
-        GraphBindingFrame                         frame;
+        GraphBindingFrame                          frame;
         const GraphTextureBinding*                 texture {};
     };
     GraphBindingLayout layout_;
@@ -96,8 +95,7 @@ class GraphBindings {
     auto add_unique_physical(resource_registry::PhysicalBindingKey key) -> Option<usize>;
 
     static auto physical_key(ref<dyn<GraphBinding>> binding, const GraphBindingInfo& info,
-                             bool written)
-        -> resource_registry::PhysicalBindingKey;
+                             bool written) -> resource_registry::PhysicalBindingKey;
     auto physical_writes(slice<resource_registry::PhysicalBindingKey> physical) const -> Vec<bool>;
 
 public:
@@ -112,9 +110,10 @@ public:
     -> Option<ref<dyn<GraphBinding>>>;
     auto use(graph_texture::Submission& work, const PassResourceUse& access, PassId pass) const
         -> Result<empty, GraphExecutionError>;
-    auto freeze(const DeviceSession& session, slice<GraphBindingRequirement> resources,
-                graph_texture::Submission* work, GraphPhysicalSlots* cached = nullptr) &&
-        -> Result<GraphBindings, GraphExecutionError>;
+    auto
+    freeze(const DeviceSession& session, slice<GraphBindingRequirement> resources,
+           graph_texture::Submission* work,
+           GraphPhysicalSlots* cached = nullptr) && -> Result<GraphBindings, GraphExecutionError>;
 };
 auto graph_stages(PassStages stages) -> graph_texture::Stages;
 auto graph_texture_access(const PassResourceUse& use) -> Option<graph_texture::Access>;
@@ -147,8 +146,7 @@ public:
         return Some(graph_texture::TextureViewRef(view_));
     }
     auto Use(graph_texture::Submission& work, const PassResourceUse& use,
-             const GraphBindingFrame& frame) const
-        -> Result<empty, GraphExecutionError>;
+             const GraphBindingFrame& frame) const -> Result<empty, GraphExecutionError>;
 };
 // BufferManager owns barriers; published writes are restricted to their submission.
 class GraphUploadedBufferBinding {
@@ -321,17 +319,17 @@ public:
                   GraphExecutionError>;
 };
 auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& pass,
-                               const GraphBindings& bindings, graph_texture::Submission& work,
-                               Option<slice<detail::CompiledResourceUse>> order = None())
+                        const GraphBindings& bindings, graph_texture::Submission& work,
+                        Option<slice<detail::CompiledResourceUse>> order = None())
     -> Result<empty, GraphExecutionError>;
 auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo& pass,
-                                 const GraphBindings&                    bindings,
-                                 const rstd::sync::Arc<dyn<VulkanPass>>& prepared,
-                                 const Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>& scope,
-                                 graph_texture::Submission& work, bool enter = true,
-                                 bool leave = true, bool access = true,
-                                 Option<slice<detail::CompiledResourceUse>> access_order = None(),
-                                 const Option<rstd::sync::Arc<ExecutionCounters>>& counters = {})
+                          const GraphBindings&                                       bindings,
+                          const rstd::sync::Arc<dyn<VulkanPass>>&                    prepared,
+                          const Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>& scope,
+                          graph_texture::Submission& work, bool enter = true, bool leave = true,
+                          bool                                              access       = true,
+                          Option<slice<detail::CompiledResourceUse>>        access_order = None(),
+                          const Option<rstd::sync::Arc<ExecutionCounters>>& counters     = {})
     -> Result<empty, GraphExecutionError>;
 template<typename Backends>
 inline auto record_vulkan_pass(DeviceSession session, const PassExecutionInfo& pass,
@@ -391,22 +389,21 @@ inline auto record_vulkan_pass(DeviceSession session, const PassExecutionInfo& p
     work.retain(Lease { session, frozen.unwrap(), instance.clone(), context.scope.clone() });
     return Ok(FrameProgress::Ready);
 }
-auto merge_graphics(const PassExecutionInfo& previous, const PassExecutionInfo& next)
-    -> bool;
+auto merge_graphics(const PassExecutionInfo& previous, const PassExecutionInfo& next) -> bool;
 class PreparedGraphProgram {
     struct ScopeGroup {
-        usize               first, last;
-        GraphicsDescription description;
+        usize                     first, last;
+        GraphicsDescription       description;
         detail::GraphicsScopePlan plan;
     };
     struct CompiledExecution {
         Vec<usize> routes;
         // Only merged groups need an override of the declared graphics description.
-        Vec<ScopeGroup> groups;
-        Vec<usize>      use_offsets;
+        Vec<ScopeGroup>                  groups;
+        Vec<usize>                       use_offsets;
         Vec<detail::CompiledResourceUse> use_order;
-        Vec<detail::GraphicsScopePlan> scope_plans;
-        Vec<GraphIndex>                scope_by_pass;
+        Vec<detail::GraphicsScopePlan>   scope_plans;
+        Vec<GraphIndex>                  scope_by_pass;
 
         auto accesses(usize slot) const -> slice<detail::CompiledResourceUse> {
             auto first = use_offsets[slot];
@@ -461,17 +458,17 @@ class PreparedGraphProgram {
         usize                               next_group {};
     };
     struct Data {
-        DeviceSession                                            session;
-        VulkanPassSet                                            graph;
-        const GraphExecutionPlan&                                plan;
-        Option<rstd::sync::Arc<CompiledExecution>>                execution;
-        GraphBindings                                            bindings;
-        Option<rstd::sync::Arc<dyn<rstd::any::Any>>>              native_owner;
-        Option<rstd::sync::Arc<ExecutionCounters>>               counters;
-        bool                                                     merge_scopes {};
-        Option<graph_texture::SubmissionReceipt>                 receipt;
-        rstd::sync::Mutex<Progress>                              progress;
-        rstd::sync::OnceLock<Prepared>                            prepared;
+        DeviceSession                                session;
+        VulkanPassSet                                graph;
+        const GraphExecutionPlan&                    plan;
+        Option<rstd::sync::Arc<CompiledExecution>>   execution;
+        GraphBindings                                bindings;
+        Option<rstd::sync::Arc<dyn<rstd::any::Any>>> native_owner;
+        Option<rstd::sync::Arc<ExecutionCounters>>   counters;
+        bool                                         merge_scopes {};
+        Option<graph_texture::SubmissionReceipt>     receipt;
+        rstd::sync::Mutex<Progress>                  progress;
+        rstd::sync::OnceLock<Prepared>               prepared;
         Data(DeviceSession device, VulkanPassSet description, GraphBindings resources)
             : session(rstd::move(device)),
               graph(rstd::move(description)),
@@ -484,19 +481,18 @@ class PreparedGraphProgram {
     };
     rstd::sync::Arc<Data> data_;
     explicit PreparedGraphProgram(rstd::sync::Arc<Data> data): data_(rstd::move(data)) {}
-    static auto begin_preparation(DeviceSession session, VulkanPassSet graph,
-                                  GraphBindings bindings, bool merge_scopes,
-                                  graph_texture::Submission*                 work,
-                                  Option<rstd::sync::Arc<CompiledExecution>> execution,
-                                  detail::GraphProbe*                        probe = nullptr,
-                                  GraphPhysicalSlots*                        physical = nullptr)
+    static auto
+    begin_preparation(DeviceSession session, VulkanPassSet graph, GraphBindings bindings,
+                      bool merge_scopes, graph_texture::Submission* work,
+                      Option<rstd::sync::Arc<CompiledExecution>> execution,
+                      detail::GraphProbe* probe = nullptr, GraphPhysicalSlots* physical = nullptr)
         -> Result<PreparedGraphProgram, GraphExecutionError>;
 
     template<bool Compiled, typename Backends>
     auto advance(Backends& backends) -> Result<FrameProgress, GraphExecutionError> {
-        const auto& data = *data_;
-        auto* probe = detail::GraphProbe::current();
-        auto  dispatch = detail::GraphProbe::span(probe, detail::GraphWork::Dispatch);
+        const auto& data     = *data_;
+        auto*       probe    = detail::GraphProbe::current();
+        auto        dispatch = detail::GraphProbe::span(probe, detail::GraphWork::Dispatch);
         if (data.session.lost())
             return Err(GraphExecutionError { GraphExecutionStage::Device,
                                              {},
@@ -508,8 +504,8 @@ class PreparedGraphProgram {
         auto progress = data.progress.lock().unwrap();
         if (data.prepared.get()) return Ok(FrameProgress::Ready);
         auto& prepared_frame = progress->prepared;
-        auto passes = data.graph.passes();
-        auto order  = data.plan.order.as_slice();
+        auto  passes         = data.graph.passes();
+        auto  order          = data.plan.order.as_slice();
         if constexpr (! Compiled) {
             if (! progress->routes) {
                 auto routes = backends.resolve_passes(data.graph, order);
@@ -531,13 +527,13 @@ class PreparedGraphProgram {
             auto        slot     = usize(order[position]);
             const auto& pass     = passes[slot];
             if (! progress->group_ready) {
-                auto  group      = detail::GraphProbe::span(probe, detail::GraphWork::PrepareGroup);
-                usize last       = position;
+                auto  group = detail::GraphProbe::span(probe, detail::GraphWork::PrepareGroup);
+                usize last  = position;
                 Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>> group_scope;
-                context.scope    = None();
+                context.scope = None();
                 if (pass.graphics) {
-                    const auto*                 description = &*pass.graphics;
-                    Option<GraphicsDescription> merged;
+                    const auto*                      description = &*pass.graphics;
+                    Option<GraphicsDescription>      merged;
                     const detail::GraphicsScopePlan* scope_plan {};
                     if (data.merge_scopes) {
                         if constexpr (Compiled) {
@@ -566,7 +562,7 @@ class PreparedGraphProgram {
                         context.builtin_scope = { description, scope_plan };
                     }
                     auto prepare = detail::GraphProbe::span(probe, detail::GraphWork::PrepareScope);
-                    auto scope = backends.prepare_scope(*description, context);
+                    auto scope   = backends.prepare_scope(*description, context);
                     if constexpr (Compiled) context.builtin_scope = {};
                     (void)prepare.finish();
                     if (scope.is_err()) {
@@ -587,7 +583,7 @@ class PreparedGraphProgram {
             const auto& group = prepared_frame.groups[prepared_frame.groups.len() - usize(1)];
             context.scope     = group.scope.clone();
             auto prepare      = detail::GraphProbe::span(probe, detail::GraphWork::PreparePass);
-            auto prepared = backends.prepare_at(routes[slot], pass, context);
+            auto prepared     = backends.prepare_at(routes[slot], pass, context);
             (void)prepare.finish();
             if (prepared.is_err()) {
                 auto error = prepared.unwrap_err();

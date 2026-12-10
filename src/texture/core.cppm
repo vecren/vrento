@@ -174,11 +174,11 @@ public:
     SubmissionToken(SubmissionToken&& other);
     auto operator=(SubmissionToken&& other) -> SubmissionToken&;
     explicit SubmissionToken(Arc<dyn<Dependency>> dependency);
-    bool valid() const { return dependency_.is_some() && bool(*dependency_); }
-    auto identity() const -> Identity { return (*dependency_)->IdentityValue(); }
-    auto value() const -> Serial { return (*dependency_)->Value(); }
-    auto poll() const -> Result<bool, Error>;
-    auto backend() const -> ref<dyn<rstd::any::Any>> { return (*dependency_)->Backend(); }
+    bool        valid() const { return dependency_.is_some() && bool(*dependency_); }
+    auto        identity() const -> Identity { return (*dependency_)->IdentityValue(); }
+    auto        value() const -> Serial { return (*dependency_)->Value(); }
+    auto        poll() const -> Result<bool, Error>;
+    auto        backend() const -> ref<dyn<rstd::any::Any>> { return (*dependency_)->Backend(); }
     friend bool operator==(const SubmissionToken& a, const SubmissionToken& b) {
         return a.valid() == b.valid() &&
                (! a.valid() || (a.identity() == b.identity() && a.value() == b.value()));
@@ -335,8 +335,8 @@ struct BackendAccess {
     static bool Permits(const TextureViewRef& value, const StorageAccess& access, bool write) {
         return value.permits_locked(access, write);
     }
-    static auto CheckAccessLocked(const TextureViewRef& value, const StorageAccess& access, bool write)
-        -> Result<empty, Error> {
+    static auto CheckAccessLocked(const TextureViewRef& value, const StorageAccess& access,
+                                  bool write) -> Result<empty, Error> {
         return value.check_access_locked(access, write);
     }
     static auto View(const TextureViewRef& value) -> ref<dyn<rstd::any::Any>> {
@@ -354,7 +354,7 @@ class TextureUploadPayload {
     struct ImageView {
         Arc<Image> image;
         usize      slot, mip;
-        auto bytes() const -> slice<u8> {
+        auto       bytes() const -> slice<u8> {
             const auto& data = image->slots[slot].mipmaps[mip];
             return slice<u8>::from_raw_parts(reinterpret_cast<const byte*>(data.data.get()),
                                              usize(data.size.to_primitive()));
@@ -405,7 +405,7 @@ inline bool writes(Access access) {
            access == Access::TransferDestination || access == Access::StorageWrite;
 }
 auto normalize_access(const TextureViewRef& view, Access access, Stages stages, bool discard,
-                             const Option<Range>& selection) -> Result<Range, Error>;
+                      const Option<Range>& selection) -> Result<Range, Error>;
 auto normalize_access(const TextureAccess& use) -> Result<Range, Error>;
 auto validate_access(const TextureAccess& use) -> Result<Range, Error>;
 struct TextureDevice {
@@ -470,7 +470,7 @@ struct SubmissionState {
     Status                  status { Status::Recording };
     Option<SubmissionToken> token;
 };
-using SubmissionStatus = SubmissionState::Status;
+using SubmissionStatus      = SubmissionState::Status;
 using SharedSubmissionState = Arc<rstd::sync::Mutex<SubmissionState>>;
 class SubmissionReceipt {
     SharedSubmissionState state_;

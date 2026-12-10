@@ -54,7 +54,8 @@ auto semaphore(vk::DeviceSession session, bool timeline = false)
     type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     if (timeline) info.pNext = &type;
-    rstd_assert(session.device().handle().CreateSemaphore(info, owner.get_mut().unwrap()->semaphore) == VK_SUCCESS);
+    rstd_assert(session.device().handle().CreateSemaphore(
+                    info, owner.get_mut().unwrap()->semaphore) == VK_SUCCESS);
     return owner;
 }
 auto pin(const rstd::sync::Arc<SynchronizationOwner>& owner)
@@ -385,19 +386,19 @@ TEST(TextureVulkan, UploadLayoutsPreserveMipAndLayerPayloads) {
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(TextureVulkan, RecordingSlotsFollowTextureAcrossViewsAndResetAfterCancel) {
-    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
-    auto context = vk::TextureContext::create(session).unwrap();
+    auto             session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto             context = vk::TextureContext::create(session).unwrap();
     tex::TextureDesc desc;
     desc.extent     = { 4, 4 };
     desc.mip_levels = 2;
-    auto texture = context.CreateTexture(desc).unwrap();
-    auto full    = context.CreateView(texture, {}).unwrap();
-    auto first   = context.CreateView(texture,
-                                      { tex::Dimension::D2, { tex::Aspect::Color, 0, 1, 0, 1 } })
-                     .unwrap();
-    auto second  = context.CreateView(texture,
-                                      { tex::Dimension::D2, { tex::Aspect::Color, 1, 1, 0, 1 } })
-                     .unwrap();
+    auto texture    = context.CreateTexture(desc).unwrap();
+    auto full       = context.CreateView(texture, {}).unwrap();
+    auto first =
+        context.CreateView(texture, { tex::Dimension::D2, { tex::Aspect::Color, 0, 1, 0, 1 } })
+            .unwrap();
+    auto second =
+        context.CreateView(texture, { tex::Dimension::D2, { tex::Aspect::Color, 1, 1, 0, 1 } })
+            .unwrap();
     Vec<tex::TextureViewRef> other_views;
     for (unsigned n {}; n < 16; ++n)
         other_views.push(context.CreateView(context.CreateTexture(desc).unwrap(), {}).unwrap());
@@ -407,11 +408,11 @@ TEST(TextureVulkan, RecordingSlotsFollowTextureAcrossViewsAndResetAfterCancel) {
     };
     auto read_first = [&](tex::Submission& work) {
         return work.commands()->UseTexture({ full,
-                                            tex::Access::Sampled,
-                                            tex::Stages::Fragment,
-                                            false,
-                                            Some(tex::Range(first.description().range)),
-                                            true });
+                                             tex::Access::Sampled,
+                                             tex::Stages::Fragment,
+                                             false,
+                                             Some(tex::Range(first.description().range)),
+                                             true });
     };
     auto cancelled = context.Begin().unwrap();
     ASSERT_TRUE(write(cancelled, first).is_ok());
@@ -431,10 +432,11 @@ TEST(TextureVulkan, RecordingSlotsFollowTextureAcrossViewsAndResetAfterCancel) {
     EXPECT_TRUE(read_first(retry).is_ok());
     ASSERT_TRUE(vk::discard_texture_contents(retry, session, first).is_ok());
     EXPECT_EQ(read_first(retry).unwrap_err().kind, tex::ErrorKind::Invalid);
-    EXPECT_TRUE(retry.commands()
-                    ->UseTexture({ second, tex::Access::Sampled, tex::Stages::Fragment,
-                                   false, None(), true })
-                    .is_ok());
+    EXPECT_TRUE(
+        retry.commands()
+            ->UseTexture(
+                { second, tex::Access::Sampled, tex::Stages::Fragment, false, None(), true })
+            .is_ok());
     context.wait(context.Submit(rstd::move(retry)).unwrap()).unwrap();
     EXPECT_EQ(texture.content_revision(), 1u);
     EXPECT_EQ(session.validation_errors(), 0u);
@@ -835,10 +837,10 @@ TEST(TextureVulkan, Resources) {
     ReadbackDevice           readback_device { device };
     auto                     readback_factory = dyn<tex::TextureDevice>::from_ref(readback_device);
     tex::ImagePrepareContext atlas_context(readback_factory.as_mut_ref());
-    auto atlas_preparer  = dyn<tex::TextureContentPreparer>::from_ref(atlas_context);
-    auto atlas = rstd::sync::Arc<vrento::Image>::make();
+    auto atlas_preparer = dyn<tex::TextureContentPreparer>::from_ref(atlas_context);
+    auto atlas          = rstd::sync::Arc<vrento::Image>::make();
     atlas.get_mut().unwrap()->header.format = vrento::TextureFormat::R8;
-    auto* atlas_bytes    = new rstd::uint8_t[16] {};
+    auto* atlas_bytes                       = new rstd::uint8_t[16] {};
     for (unsigned i = 0; i < 16; ++i) atlas_bytes[i] = rstd::uint8_t(i);
     vrento::Image::Slot atlas_slot;
     atlas_slot.width = atlas_slot.height = 4;
@@ -893,7 +895,8 @@ TEST(TextureVulkan, MixedSubmission) {
     auto              release_weak = release.downgrade();
     auto              fence        = rstd::sync::Arc<SynchronizationOwner>::make(session);
     VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    rstd_assert(session.device().handle().CreateFence(fence_info, fence.get_mut().unwrap()->fence) == VK_SUCCESS);
+    rstd_assert(session.device().handle().CreateFence(
+                    fence_info, fence.get_mut().unwrap()->fence) == VK_SUCCESS);
     auto setup = context.Begin().unwrap();
     api->AttachSignal(
            setup, { device, *acquire->semaphore, vk::NativeSemaphoreKind::Binary, 0, pin(acquire) })
@@ -1211,10 +1214,10 @@ TEST(TextureVulkan, ContinuousProducer) {
     rstd_assert(session.validation_errors() == 0);
 }
 TEST(TextureVulkan, ProducersRetireOutOfOrder) {
-    unsigned first_dropped {}, middle_dropped {}, last_dropped {};
-    auto session  = vk::DeviceSession::create({ .validation = true }).unwrap();
-    auto context  = vk::TextureContext::create(session).unwrap();
-    auto timeline = semaphore(session, true);
+    unsigned         first_dropped {}, middle_dropped {}, last_dropped {};
+    auto             session  = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto             context  = vk::TextureContext::create(session).unwrap();
+    auto             timeline = semaphore(session, true);
     tex::TextureDesc desc;
     desc.extent = { 4, 4 };
     desc.usage  = tex::Usage::Sampled | tex::Usage::TransferDestination;
@@ -1223,8 +1226,9 @@ TEST(TextureVulkan, ProducersRetireOutOfOrder) {
         auto texture = context.CreateTexture(desc).unwrap();
         auto view    = context.CreateView(texture, {}).unwrap();
         auto owner   = rstd::sync::Arc<dyn<rstd::any::Any>>::make(ProducerOwner(session, dropped));
-        auto write   = context.BeginProducerWrite({ .view = view, .owner = rstd::move(owner) }).unwrap();
-        auto done    = context.ImportDependency(*timeline->semaphore, value, pin(timeline)).unwrap();
+        auto write =
+            context.BeginProducerWrite({ .view = view, .owner = rstd::move(owner) }).unwrap();
+        auto done = context.ImportDependency(*timeline->semaphore, value, pin(timeline)).unwrap();
         context.CommitProducerWrite(write, rstd::move(done)).unwrap();
     };
     enqueue(2, first_dropped);
@@ -1343,16 +1347,18 @@ TEST(TextureVulkan, ReadReservationSerializesProducerWrites) {
     initial.commands()->UseTexture({ view, tex::Access::Sampled, tex::Stages::Fragment }).unwrap();
     auto token = context.Submit(rstd::move(initial)).unwrap();
     context.wait(token).unwrap();
-    struct Progress { bool prepared {}, release {}; };
+    struct Progress {
+        bool prepared {}, release {};
+    };
     struct State {
         rstd::sync::Mutex<Progress> progress;
-        rstd::sync::Condvar changed;
+        rstd::sync::Condvar         changed;
     };
     auto state  = rstd::sync::Arc<State>::make();
     auto worker = rstd::thread::spawn([session, view, state = state.clone()] {
                       auto read =
                           vk::prepare_texture_read(session, view, tex::Stages::Fragment).unwrap();
-                      auto progress = state->progress.lock().unwrap();
+                      auto progress      = state->progress.lock().unwrap();
                       progress->prepared = true;
                       state->changed.notify_all();
                       state->changed.wait_while(progress, [](const auto& value) {
@@ -1376,7 +1382,7 @@ TEST(TextureVulkan, ReadReservationSerializesProducerWrites) {
               tex::ErrorKind::Busy);
     EXPECT_FALSE(texture.ready().valid());
     {
-        auto progress = state->progress.lock().unwrap();
+        auto progress     = state->progress.lock().unwrap();
         progress->release = true;
         state->changed.notify_all();
     }

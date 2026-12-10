@@ -52,7 +52,7 @@ struct ResourceDescription {
     Serial       spec {}, allocation_class {}, storage {};
     bool         imported {}, retained {};
     String       name;
-    friend bool operator==(const ResourceDescription&, const ResourceDescription&) = default;
+    friend bool  operator==(const ResourceDescription&, const ResourceDescription&) = default;
     auto         clone() const -> ResourceDescription;
 };
 struct ResourceUse {
@@ -61,7 +61,7 @@ struct ResourceUse {
     Access          access { Access::Read };
     ResourceRange   range;
     bool            requires_contents { true };
-    friend bool operator==(const ResourceUse&, const ResourceUse&) = default;
+    friend bool     operator==(const ResourceUse&, const ResourceUse&) = default;
 };
 struct VersionNode {
     ResourceVersion         id;
@@ -69,7 +69,7 @@ struct VersionNode {
     Option<ResourceVersion> previous;
     bool                    inherits {}, same_storage {}, available { true };
     Index                   discarded_aspects {};
-    friend bool operator==(const VersionNode&, const VersionNode&) = default;
+    friend bool             operator==(const VersionNode&, const VersionNode&) = default;
 };
 struct PassNode {
     PassId           id;
@@ -119,7 +119,7 @@ struct Error {
 struct ExecutionBatch {
     LogicalQueueId queue;
     Vec<Index>     passes, waits;
-    auto clone() const -> ExecutionBatch;
+    auto           clone() const -> ExecutionBatch;
 };
 struct VersionLifetime {
     ResourceVersion version;
@@ -158,7 +158,7 @@ struct FrameGraphPlan {
     Vec<DependencyInfo>  dependencies;
     Vec<Vec<Index>>      successors;
     auto                 clone() const -> FrameGraphPlan;
-    bool precedes(Index before, Index after) const;
+    bool                 precedes(Index before, Index after) const;
     bool precedes(Index before, Index after, ligraph::SearchWorkspace& workspace) const;
 };
 

@@ -464,16 +464,20 @@ TEST(PipelineCache, AsyncPreparation) {
     rstd_assert(session.validation_errors() == 0);
 }
 TEST(PipelineCache, DeferredReadyResolvesExactPassWithoutRebuildingItsKey) {
-    auto session = DeviceSession::create({ .validation = true }).unwrap();
+    auto  session  = DeviceSession::create({ .validation = true }).unwrap();
     auto& graphics = session.graphics_resources();
-    auto& device = session.device();
-    auto layout = graphics.layouts.Ensure(device, {}, graphics.descriptors).unwrap();
-    auto recipe = graphics.pipelines.RegisterRecipe(request(layout.handle), graphics.layouts).unwrap();
+    auto& device   = session.device();
+    auto  layout   = graphics.layouts.Ensure(device, {}, graphics.descriptors).unwrap();
+    auto  recipe =
+        graphics.pipelines.RegisterRecipe(request(layout.handle), graphics.layouts).unwrap();
     auto desc = MakeRenderPassResourceDesc(request(layout.handle));
-    auto first = graphics.pipelines.EnsureRecipe(device, recipe, desc, graphics.passes, graphics.layouts).unwrap();
-    auto queue = PipelinePreparationQueue::create(session, PipelinePreparationMode::Deferred).unwrap();
+    auto first =
+        graphics.pipelines.EnsureRecipe(device, recipe, desc, graphics.passes, graphics.layouts)
+            .unwrap();
+    auto queue =
+        PipelinePreparationQueue::create(session, PipelinePreparationMode::Deferred).unwrap();
     const auto builds = graphics.passes.key_builds();
-    for (unsigned i{}; i < 8; ++i) {
+    for (unsigned i {}; i < 8; ++i) {
         auto hit = queue.prepare(recipe, desc).unwrap();
         ASSERT_EQ(hit.status, PipelineReadiness::Ready);
         EXPECT_EQ(hit.pipeline->handle, first.handle);
@@ -482,16 +486,16 @@ TEST(PipelineCache, DeferredReadyResolvesExactPassWithoutRebuildingItsKey) {
         EXPECT_EQ(hit.pipeline->render_pass_cache_observed_count, u64(i + 2));
     }
     EXPECT_EQ(graphics.passes.key_builds(), builds);
-    desc.color_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
+    desc.color_load_op        = VK_ATTACHMENT_LOAD_OP_LOAD;
     desc.color_initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    auto load = queue.prepare(recipe, desc).unwrap();
+    auto load                 = queue.prepare(recipe, desc).unwrap();
     ASSERT_EQ(load.status, PipelineReadiness::Ready);
     EXPECT_EQ(load.pipeline->handle, first.handle);
     EXPECT_NE(load.pipeline->render_pass, first.render_pass);
     EXPECT_FALSE(SameRenderPassCacheKey(load.pipeline->render_pass_key, first.render_pass_key));
     EXPECT_EQ(graphics.passes.key_builds(), builds + u64(1));
     desc.color_initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    auto invalid = queue.prepare(recipe, desc).unwrap();
+    auto invalid              = queue.prepare(recipe, desc).unwrap();
     EXPECT_EQ(invalid.status, PipelineReadiness::Failed);
     EXPECT_FALSE(invalid.pipeline);
     EXPECT_EQ(graphics.pipelines.stats().creations, u64(1));
@@ -500,28 +504,32 @@ TEST(PipelineCache, DeferredReadyResolvesExactPassWithoutRebuildingItsKey) {
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(PipelineCache, RepeatedRenderPassKeyTimings) {
-    auto session = DeviceSession::create({ .validation = true }).unwrap();
-    auto& registry = session.graphics_resources().passes;
+    auto                   session  = DeviceSession::create({ .validation = true }).unwrap();
+    auto&                  registry = session.graphics_resources().passes;
     RenderPassResourceDesc desc;
-    auto handle = registry.TryEnsure(session.device(), desc).unwrap().handle;
-    constexpr unsigned queries = 2048;
-    auto measure = [&](bool alternate) {
+    auto                   handle  = registry.TryEnsure(session.device(), desc).unwrap().handle;
+    constexpr unsigned     queries = 2048;
+    auto                   measure = [&](bool alternate) {
         auto before = registry.key_builds();
-        auto start = rstd::time::Instant::now();
-        for (unsigned i{}; i < queries; ++i) {
+        auto start  = rstd::time::Instant::now();
+        for (unsigned i {}; i < queries; ++i) {
             // No depth attachment: both descriptions resolve to the same physical pass.
-            desc.depth_load_op = alternate && !(i % 2) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            auto hit = registry.TryEnsure(session.device(), desc).unwrap();
+            desc.depth_load_op = alternate && ! (i % 2) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                        : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            auto hit           = registry.TryEnsure(session.device(), desc).unwrap();
             rstd_assert(hit.cache_hit && hit.handle == handle);
         }
         auto elapsed = start.elapsed().as_secs_f64() * 1000;
         EXPECT_EQ(registry.key_builds() - before, u64(alternate ? queries : 0));
         return elapsed;
     };
-    auto repeated = measure(false);
+    auto repeated    = measure(false);
     auto alternating = measure(true);
-    rstd::io::println("render pass: {} hits, identical descriptor {:.3} ms, rekeyed descriptor {:.3} ms",
-                      queries, repeated, alternating);
+    rstd::io::println(
+        "render pass: {} hits, identical descriptor {:.3} ms, rekeyed descriptor {:.3} ms",
+        queries,
+        repeated,
+        alternating);
 }
 TEST(PipelineCache, ResourcePreparationPending) {
     auto                 session = DeviceSession::create({ .validation = true }).unwrap();

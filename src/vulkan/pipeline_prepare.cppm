@@ -195,9 +195,11 @@ public:
                                                  .message = "pipeline preparation device"_Str });
         if (worker_) {
             auto& graphics = session_.graphics_resources();
-            auto ready = graphics.pipelines.FindReadyRecipe(session_.device(), recipe, signature, graphics.passes);
+            auto  ready    = graphics.pipelines.FindReadyRecipe(
+                session_.device(), recipe, signature, graphics.passes);
             if (ready.is_err())
-                return Ok(PipelinePrepareResult { PipelineReadiness::Failed, None(), Some(ready.unwrap_err()) });
+                return Ok(PipelinePrepareResult {
+                    PipelineReadiness::Failed, None(), Some(ready.unwrap_err()) });
             if (*ready) {
                 worker_->advance();
                 return Ok(PipelinePrepareResult { PipelineReadiness::Ready, ready.unwrap() });

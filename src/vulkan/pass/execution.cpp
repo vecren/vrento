@@ -16,21 +16,18 @@ auto GraphAttachment::load_aspects(GraphIndex aspects) const -> GraphIndex {
 
 auto GraphAttachment::output_contents(GraphIndex aspects) const -> OutputContents {
     const auto mask = texture::aspect_mask(texture::Aspect::Stencil);
-    const auto discarded = (store == AttachmentStore::Discard ? aspects & ~mask : 0) |
-                           (effective_stencil_store() == AttachmentStore::Discard
-                                ? aspects & mask : 0);
-    return discarded == aspects ? OutputContents { false, 0 }
-                                : OutputContents { true, discarded };
+    const auto discarded =
+        (store == AttachmentStore::Discard ? aspects & ~mask : 0) |
+        (effective_stencil_store() == AttachmentStore::Discard ? aspects & mask : 0);
+    return discarded == aspects ? OutputContents { false, 0 } : OutputContents { true, discarded };
 }
 
 auto PassExecutionInfo::clone() const -> PassExecutionInfo {
-    return {
-        id, kind, schema_version, queue, parameters.clone(), uses.clone(), graphics.clone()
-    };
+    return { id, kind, schema_version, queue, parameters.clone(), uses.clone(), graphics.clone() };
 }
 
 auto validate_use(const GraphBindingRequirement& resource, const PassResourceUse& use,
-                         LogicalQueue queue) -> Result<empty, GraphError> {
+                  LogicalQueue queue) -> Result<empty, GraphError> {
     auto error = [&](GraphErrorKind kind) {
         return Err(GraphError { kind, {}, use.resource });
     };
@@ -88,10 +85,9 @@ auto validate_use(const GraphBindingRequirement& resource, const PassResourceUse
     return Ok(empty {});
 }
 
-auto validate_pass_execution(const PassExecutionInfo& pass,
+auto validate_pass_execution(const PassExecutionInfo&       pass,
                              slice<GraphBindingRequirement> resources, GraphLimits limits,
-                             slice<fg::AllocationSlot> allocations)
-    -> Result<empty, GraphError> {
+                             slice<fg::AllocationSlot> allocations) -> Result<empty, GraphError> {
     return check_pass_execution(
         pass,
         limits,
@@ -123,7 +119,8 @@ auto GraphBindingLayout::from_graph(const fg::FrameGraph& graph) -> GraphBinding
     return GraphBindingLayout(rstd::move(data));
 }
 
-auto GraphBindingLayout::for_pass(GraphSerial scope, PassExecutionInfo& pass) -> GraphBindingLayout {
+auto GraphBindingLayout::for_pass(GraphSerial scope, PassExecutionInfo& pass)
+    -> GraphBindingLayout {
     Data                                           data { .scope = scope };
     HashMap<fg::ResourceVersion, GraphBindingSlot> lookup;
     for (auto& use : pass.uses) {
@@ -153,7 +150,7 @@ auto GraphBindingLayout::for_pass(GraphSerial scope, PassExecutionInfo& pass) ->
 }
 
 auto VulkanPassSet::associate(fg::FrameGraph graph, Vec<PassExecutionInfo> passes,
-                      GraphLimits limits, slice<GraphBindingRequirement> requirements)
+                              GraphLimits limits, slice<GraphBindingRequirement> requirements)
     -> Result<VulkanPassSet, GraphError> {
     auto plan = graph.check_limits({ .resources    = limits.resources,
                                      .passes       = limits.passes,
@@ -200,11 +197,9 @@ auto VulkanPassSet::associate(fg::FrameGraph graph, Vec<PassExecutionInfo> passe
     for (usize i {}; i < passes.len(); ++i) {
         auto id   = passes[i].id;
         auto slot = graph.pass_slot(id);
-        if (slot == fg::invalid_index)
-            return Err(GraphError { GraphErrorKind::MissingPass, id });
+        if (slot == fg::invalid_index) return Err(GraphError { GraphErrorKind::MissingPass, id });
         auto& input = pass_inputs[usize(slot)];
-        if (input != fg::invalid_index)
-            return Err(GraphError { GraphErrorKind::Duplicate, id });
+        if (input != fg::invalid_index) return Err(GraphError { GraphErrorKind::Duplicate, id });
         input = fg::Index(i.to_primitive());
     }
     HashMap<u32, LogicalQueue> queues;
@@ -234,7 +229,7 @@ auto VulkanPassSet::associate(fg::FrameGraph graph, Vec<PassExecutionInfo> passe
                 for (auto value : attachments)
                     if (*value && (**value).resource == use.resource &&
                         (**value).version == use.version) {
-                        auto version = graph.find_version({ use.resource, use.version });
+                        auto       version  = graph.find_version({ use.resource, use.version });
                         const auto contents = (**value).output_contents(use.range.aspect);
                         if (! version || version->available != contents.available ||
                             version->discarded_aspects != contents.discarded_aspects)
@@ -249,9 +244,8 @@ auto VulkanPassSet::associate(fg::FrameGraph graph, Vec<PassExecutionInfo> passe
             limits,
             [&](const PassResourceUse& use) -> const GraphBindingRequirement* {
                 auto index = graph.resource_slot(use.resource);
-                return index == fg::invalid_index
-                           ? nullptr
-                           : rstd::addressof(data.resources[usize(index)]);
+                return index == fg::invalid_index ? nullptr
+                                                  : rstd::addressof(data.resources[usize(index)]);
             },
             [&](fg::ResourceVersion id) {
                 return graph.allocation_slot(id);
@@ -276,13 +270,12 @@ auto VulkanPassSet::compile(GraphLimits limits) const -> Result<GraphExecutionPl
                                   .dependencies = limits.dependencies });
 }
 
-auto detail::validate_graphics_attachments(const PassExecutionInfo& pass,
+auto detail::validate_graphics_attachments(const PassExecutionInfo&   pass,
                                            const GraphicsDescription& graphics)
     -> Result<empty, GraphError> {
-    if (pass.queue.capability != QueueClass::Graphics ||
-        (! graphics.color && ! graphics.depth) || (graphics.resolve && ! graphics.color) ||
-        (graphics.full_target &&
-         (graphics.x || graphics.y || graphics.width || graphics.height)) ||
+    if (pass.queue.capability != QueueClass::Graphics || (! graphics.color && ! graphics.depth) ||
+        (graphics.resolve && ! graphics.color) ||
+        (graphics.full_target && (graphics.x || graphics.y || graphics.width || graphics.height)) ||
         (! graphics.full_target && (! graphics.width || ! graphics.height)))
         return Err(GraphError { GraphErrorKind::Invalid, pass.id });
     auto attachment = [&](const Option<GraphAttachment>& value,
@@ -323,8 +316,7 @@ auto detail::validate_graphics_attachments(const PassExecutionInfo& pass,
         if (valid.is_err()) return Err(valid.unwrap_err());
     }
     if (graphics.resolve && graphics.resolve->load != AttachmentLoad::Discard)
-        return Err(
-            GraphError { GraphErrorKind::Conflict, pass.id, graphics.resolve->resource });
+        return Err(GraphError { GraphErrorKind::Conflict, pass.id, graphics.resolve->resource });
     return Ok(empty {});
 }
 } // namespace vrento::vulkan

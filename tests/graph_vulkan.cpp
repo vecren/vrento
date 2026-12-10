@@ -20,20 +20,20 @@ namespace vrento_test::graph_vulkan
 {
 struct Assets {
     // The test thread owns all frame preparation and recording in this fixture.
-    mutable Option<tex::SubmissionToken> gate;
-    vk::DeviceSession session;
+    mutable Option<tex::SubmissionToken>                        gate;
+    vk::DeviceSession                                           session;
     mutable vrento::resource_registry::DescriptorLayoutRegistry descriptors;
-    mutable vrento::resource_registry::PipelineLayoutRegistry layouts;
-    mutable vrento::resource_registry::RenderPassRegistry render_passes;
-    mutable vrento::resource_registry::PipelineRegistry pipelines;
-    tex::SamplerRef sampler;
-    Option<vrento::resource_registry::PipelineLayoutResult> layout;
-    mutable Option<vrento::resource::PipelineRecipeHandle> recipe;
-    mutable unsigned live {}, prepares {};
-    mutable bool fail_prepare {}, fail_record {}, pending {}, green {};
+    mutable vrento::resource_registry::PipelineLayoutRegistry   layouts;
+    mutable vrento::resource_registry::RenderPassRegistry       render_passes;
+    mutable vrento::resource_registry::PipelineRegistry         pipelines;
+    tex::SamplerRef                                             sampler;
+    Option<vrento::resource_registry::PipelineLayoutResult>     layout;
+    mutable Option<vrento::resource::PipelineRecipeHandle>      recipe;
+    mutable unsigned                                            live {}, prepares {};
+    mutable bool                  fail_prepare {}, fail_record {}, pending {}, green {};
     mutable VkColorComponentFlags write_mask { 15 };
-    mutable bool freeze_descriptor {};
-    mutable rg::GraphSerial fail_pass {};
+    mutable bool                  freeze_descriptor {};
+    mutable rg::GraphSerial       fail_pass {};
     mutable Option<vrento::resource_registry::PreparedDescriptorBinding> descriptor_source;
     Assets(vk::DeviceSession device, tex::SamplerRef sample)
         : session(rstd::move(device)), sampler(rstd::move(sample)) {
@@ -86,14 +86,15 @@ struct SurfaceClearBackend {
 struct UncertainSubmit {
     using Ordering = rstd::sync::atomic::Ordering;
     rstd::sync::atomic::Atomic<u32> calls;
-    unsigned fail_at;
+    unsigned                        fail_at;
     explicit UncertainSubmit(unsigned count = 0, unsigned failure = 1)
         : calls(u32(count)), fail_at(failure) {}
     UncertainSubmit(UncertainSubmit&& other)
         : calls(other.calls.load(Ordering::Relaxed)), fail_at(other.fail_at) {}
-    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
+    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const
+        -> VkResult {
         auto result = queue.Submit(info, fence);
-        auto call = calls.fetch_add(u32(1), Ordering::Relaxed) + u32(1);
+        auto call   = calls.fetch_add(u32(1), Ordering::Relaxed) + u32(1);
         return result == VK_SUCCESS && call == u32(fail_at) ? VK_ERROR_UNKNOWN : result;
     }
 };
@@ -105,12 +106,12 @@ struct Backend {
 };
 struct ScopeCalls {
     mutable unsigned                   count {};
-    mutable bool               pending {};
-    bool                       rewrite_second_clear {};
+    mutable bool                       pending {};
+    bool                               rewrite_second_clear {};
     mutable Vec<rstd::array<float, 4>> clear_colors;
 };
 struct RecordingTextureBinding {
-    vk::GraphTextureBinding                   texture;
+    vk::GraphTextureBinding                                      texture;
     rstd::sync::Arc<rstd::sync::Mutex<Vec<vk::PassResourceUse>>> calls;
 };
 struct CountingScopes {
@@ -183,7 +184,8 @@ struct Impl<vk::VulkanPassBackend, vrento_test::graph_vulkan::SurfaceClearBacken
 template<>
 struct Impl<vk::NativeQueueSubmit, vrento_test::graph_vulkan::UncertainSubmit>
     : ImplBase<vrento_test::graph_vulkan::UncertainSubmit> {
-    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
+    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const
+        -> VkResult {
         return self().Submit(queue, info, fence);
     }
 };
@@ -249,12 +251,12 @@ auto Backend::Prepare(const rg::PassExecutionInfo& pass, const vk::GraphPrepareC
         if (assets->recipe.is_none())
             assets->recipe = assets->pipelines.RegisterRecipe(rstd::move(request), assets->layouts);
         prepared.get_mut().unwrap()->pipeline = Some(assets->pipelines
-                                      .EnsureRecipe(context.session.device(),
-                                                    *assets->recipe,
-                                                    scope.signature,
-                                                    assets->render_passes,
-                                                    assets->layouts)
-                                      .unwrap());
+                                                         .EnsureRecipe(context.session.device(),
+                                                                       *assets->recipe,
+                                                                       scope.signature,
+                                                                       assets->render_passes,
+                                                                       assets->layouts)
+                                                         .unwrap());
         auto source =
             context.bindings.resolve(pass.uses[usize()].binding).unwrap()->Texture().unwrap();
         auto target =
@@ -395,9 +397,9 @@ void queue_output(vk::DeviceSession session, vk::QueueParameters transfer, bool 
         backends.bind(i, 1, Box<dyn<vk::VulkanPassBackend>>::make(Backend { assets.clone() }))
             .unwrap();
     backends.bind(4, 1, Box<dyn<vk::VulkanPassBackend>>::make(SurfaceClearBackend {})).unwrap();
-    auto                     description = queue_graph();
+    auto                        description = queue_graph();
     vrento_test::BindingSources bindings;
-    Vec<tex::TextureViewRef> views;
+    Vec<tex::TextureViewRef>    views;
     for (unsigned i = 1; i <= 3; ++i) {
         tex::TextureDesc desc;
         desc.extent = { 4, 4 };
@@ -611,7 +613,7 @@ TEST(GraphVulkan, BindPrepareRecordAndRetire) {
             .unwrap();
     for (unsigned frame {}; frame < 2; ++frame) {
         vrento_test::BindingSources bindings;
-        Vec<tex::TextureViewRef> views;
+        Vec<tex::TextureViewRef>    views;
         for (unsigned i = 1; i <= 3; ++i) {
             tex::TextureDesc desc;
             desc.extent = { 4, 4 };
@@ -817,9 +819,9 @@ TEST(GraphVulkan, PlannedTextureAliases) {
             vrento_test::declare_pass(builder, pass).unwrap();
             declarations.push(rstd::move(pass));
         }
-        auto graph = vk::VulkanPassSet::associate(rstd::move(builder).finish().unwrap(),
-                                                  rstd::move(declarations))
-                         .unwrap();
+        auto        graph = vk::VulkanPassSet::associate(rstd::move(builder).finish().unwrap(),
+                                                         rstd::move(declarations))
+                                .unwrap();
         const auto& frame = graph.frame_graph();
         ASSERT_NE(frame.allocation_slot(first), vrento::fg::invalid_index);
         ASSERT_NE(frame.allocation_slot(second), vrento::fg::invalid_index);
@@ -846,7 +848,7 @@ TEST(GraphVulkan, StandalonePasses) {
         backends.bind(kind, 1, Box<dyn<vk::VulkanPassBackend>>::make(Backend { assets.clone() }))
             .unwrap();
     vrento_test::BindingSources bindings;
-    Vec<tex::TextureViewRef> views;
+    Vec<tex::TextureViewRef>    views;
     for (unsigned id = 1; id <= 3; ++id) {
         tex::TextureDesc desc;
         desc.extent = { 4, 4 };
@@ -862,7 +864,7 @@ TEST(GraphVulkan, StandalonePasses) {
         auto layout = vk::GraphBindingLayout::for_pass(description.scope(), pass);
         return vk::record_vulkan_pass(session, pass, bindings.for_layout(layout), backends, work);
     };
-    auto undefined   = queue.Begin().unwrap();
+    auto undefined = queue.Begin().unwrap();
     record(description.passes()[usize(2)].clone(), undefined).unwrap();
     auto load                  = description.passes()[usize(1)].clone();
     load.graphics->color->load = rg::AttachmentLoad::Load;
@@ -913,7 +915,7 @@ TEST(GraphVulkan, StandalonePasses) {
     auto complete = queue.Submit(rstd::move(discarded)).unwrap();
     queue.wait(complete).unwrap();
     queue.Poll().unwrap();
-    auto after = queue.Begin().unwrap();
+    auto after         = queue.Begin().unwrap();
     auto lost_contents = record(description.passes()[usize()].clone(), after).unwrap_err();
     rstd_assert(lost_contents.stage == vk::GraphExecutionStage::Binding &&
                 lost_contents.resource == rg::ResourceId({ 2, 1 }));
@@ -949,15 +951,17 @@ TEST(GraphVulkan, SurfaceOutput) {
         image.mipLevels = image.arrayLayers = 1;
         image.samples                       = VK_SAMPLE_COUNT_1_BIT;
         image.tiling                        = VK_IMAGE_TILING_OPTIMAL;
-        image.usage  = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                       VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        owner.get_mut().unwrap()->image = session.device().memory_allocator().create_image(image).unwrap();
+        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        owner.get_mut().unwrap()->image =
+            session.device().memory_allocator().create_image(image).unwrap();
         VkImageViewCreateInfo view { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         view.image            = owner->image.handle();
         view.format           = image.format;
         view.viewType         = VK_IMAGE_VIEW_TYPE_2D;
         view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        rstd_assert(session.device().handle().CreateImageView(view, owner.get_mut().unwrap()->view) == VK_SUCCESS);
+        rstd_assert(session.device().handle().CreateImageView(
+                        view, owner.get_mut().unwrap()->view) == VK_SUCCESS);
         vrento::FrameSurfaceLease lease;
         lease.identity             = { u64(7), u32(mode), u64(1) };
         lease.image.handle         = owner->image.handle();
@@ -1106,7 +1110,7 @@ TEST(GraphVulkan, MergedScopes) {
         backends.bind(kind, 1, Box<dyn<vk::VulkanPassBackend>>::make(Backend { assets.clone() }))
             .unwrap();
     vrento_test::BindingSources bindings;
-    Vec<tex::TextureViewRef> views;
+    Vec<tex::TextureViewRef>    views;
     for (unsigned id = 1; id <= 3; ++id) {
         tex::TextureDesc desc;
         desc.extent = { 4, 4 };
@@ -1182,7 +1186,7 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
         auto base   = vrento::pass::ContentRef::bind(builder, target).unwrap();
         auto first =
             vk::declare_graphics_clear(builder, { 45 }, base, { 1.f, 0.f, 0.f, 1.f }).unwrap();
-        auto id     = builder.add_pass({ 7 }).unwrap();
+        auto id = builder.add_pass({ 7 }).unwrap();
         auto second =
             vrento::pass::ContentRef::write(builder, id, first.output, load, load).unwrap();
         vk::GraphicsClearDesc desc;
@@ -1226,7 +1230,7 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
                          vk::GraphTextureBinding(target), uses.clone() }));
         auto calls = Arc<ScopeCalls>::make(
             ScopeCalls { .pending = pending, .rewrite_second_clear = expected_clear == Blue });
-        auto work  = queue.Begin().unwrap();
+        auto work = queue.Begin().unwrap();
         auto preparing =
             graph
                 .prepare_frame(
@@ -1273,7 +1277,7 @@ TEST(GraphVulkan, CompiledGroupsRebindAndFollowTopology) {
             EXPECT_EQ(pixels[i], u8(channel == expected_clear || channel == 3 ? 255 : 0));
         }
     };
-    auto stable = compile(true);
+    auto       stable   = compile(true);
     const auto versions = stable.description().binding_layout().versions();
     bool       unused_root {};
     for (const auto& version : versions) {
@@ -1304,7 +1308,7 @@ TEST(GraphVulkan, DescriptorSnapshot) {
         backends.bind(kind, 1, Box<dyn<vk::VulkanPassBackend>>::make(Backend { assets.clone() }))
             .unwrap();
     vrento_test::BindingSources bindings;
-    Vec<tex::TextureViewRef> views;
+    Vec<tex::TextureViewRef>    views;
     for (unsigned id = 1; id <= 4; ++id) {
         tex::TextureDesc desc;
         desc.extent = { 4, 4 };
@@ -1363,7 +1367,7 @@ TEST(GraphVulkan, UncertainSubmissionRetirement) {
         backends.bind(kind, 1, Box<dyn<vk::VulkanPassBackend>>::make(Backend { assets.clone() }))
             .unwrap();
     vrento_test::BindingSources bindings;
-    Vec<tex::TextureViewRef> views;
+    Vec<tex::TextureViewRef>    views;
     for (unsigned id = 1; id <= 3; ++id) {
         tex::TextureDesc desc;
         desc.extent = { 4, 4 };
@@ -1452,7 +1456,7 @@ TEST(GraphVulkan, AttachmentVariantsAndRetention) {
         assets->green      = variant.green;
         assets->write_mask = variant.mask;
         vrento_test::BindingSources bindings;
-        Vec<tex::TextureViewRef> views;
+        Vec<tex::TextureViewRef>    views;
         for (unsigned id = 1; id <= 5; ++id) {
             tex::TextureDesc desc;
             desc.extent  = { 4, 4 };
@@ -1756,13 +1760,13 @@ TEST(GraphVulkan, RepeatedFrozenTextureReadSurvivesCancelUntilSubmit) {
         .unwrap();
     context.wait(context.Submit(rstd::move(setup)).unwrap()).unwrap();
 
-    const auto                revision = texture.content_revision();
-    const vk::PassResourceUse read { .resource = { 1, 1 } };
+    const auto                    revision = texture.content_revision();
+    const vk::PassResourceUse     read { .resource = { 1, 1 } };
     const vk::GraphTextureBinding binding(view);
-    vk::GraphBindingFrame     frozen, following;
+    vk::GraphBindingFrame         frozen, following;
     binding.Freeze(true, frozen).unwrap();
     binding.Freeze(true, following).unwrap();
-    auto                      cancelled = context.Begin().unwrap();
+    auto cancelled = context.Begin().unwrap();
     ASSERT_TRUE(binding.Use(cancelled, read, frozen).is_ok());
     ASSERT_TRUE(binding.Use(cancelled, read, frozen).is_ok());
     cancelled.discard();
@@ -1801,7 +1805,7 @@ TEST(GraphVulkan, RepeatedFrozenTextureReadSurvivesCancelUntilSubmit) {
 
     vk::GraphBindingFrame before, after;
     binding.Freeze(false, before).unwrap();
-    auto update = context.Begin().unwrap();
+    auto    update = context.Begin().unwrap();
     Vec<u8> next_bytes;
     next_bytes.resize(usize(4), u8(1));
     update.commands()
@@ -2098,7 +2102,7 @@ TEST(GraphBindings, FreezePassPropagatesWritesAcrossPhysicalAliases) {
                      vk::PassUsage::Storage,
                      vk::PassStages::Compute,
                      { .size = 64 } });
-    auto layout = vk::GraphBindingLayout::for_pass(9, pass);
+    auto                   layout = vk::GraphBindingLayout::for_pass(9, pass);
     vk::GraphPhysicalSlots cached;
     for (unsigned scenario : { 0u, 0u, 1u, 1u, 2u, 2u, 0u }) {
         auto              counts = rstd::sync::Arc<Counts>::make();
@@ -2125,20 +2129,22 @@ TEST(GraphBindings, FreezePassPropagatesWritesAcrossPhysicalAliases) {
     work.discard();
 }
 TEST(GraphBindings, PhysicalSlotsIgnoreOnlyReadOnlyHostBufferRotation) {
-    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
-    auto queue   = vk::TextureContext::create(session).unwrap();
+    auto               session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto               queue   = vk::TextureContext::create(session).unwrap();
     VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    info.size  = 64;
-    info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    info.size      = 64;
+    info.usage     = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
     auto make_host = [&] {
-        return session.device().memory_allocator().create_buffer(info, vvk::MemoryRequest::Upload())
+        return session.device()
+            .memory_allocator()
+            .create_buffer(info, vvk::MemoryRequest::Upload())
             .unwrap();
     };
     const auto host_a = make_host(), host_b = make_host();
     ASSERT_NE(host_a.handle(), host_b.handle());
 
     tex::TextureDesc desc { .extent = { 1, 1 },
-                            .usage = tex::Usage::Sampled | tex::Usage::TransferDestination };
+                            .usage  = tex::Usage::Sampled | tex::Usage::TransferDestination };
     const tex::TextureViewRef views[] {
         queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap(),
         queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap()
@@ -2157,8 +2163,8 @@ TEST(GraphBindings, PhysicalSlotsIgnoreOnlyReadOnlyHostBufferRotation) {
     namespace registry = vrento::resource_registry;
     Vec<registry::TextureSlot> candidates;
     for (const auto& view : views) candidates.push({ .view = view });
-    auto allocation = rstd::sync::Arc<registry::TextureAllocation>::make(
-        rstd::move(candidates), vk::ImageSlotsRef {});
+    auto allocation = rstd::sync::Arc<registry::TextureAllocation>::make(rstd::move(candidates),
+                                                                         vk::ImageSlotsRef {});
     registry::PreparedResourceTable          prepared;
     const vrento::resource::TextureUseHandle texture_use { u64(1), u64(1) };
     ASSERT_TRUE(prepared.Insert({ .use = texture_use, .physical = rstd::move(allocation) }));
@@ -2166,12 +2172,16 @@ TEST(GraphBindings, PhysicalSlotsIgnoreOnlyReadOnlyHostBufferRotation) {
     ASSERT_EQ(prepared.PhysicalBindings()->keys().len(), usize(2));
 
     vk::PassExecutionInfo pass { .id = { 1 }, .kind = 9 };
-    pass.uses.push({ { 1, 1 }, 0, vk::GraphAccess::Read, vk::PassUsage::Uniform,
-                     vk::PassStages::Vertex, { .size = 64 } });
-    pass.uses.push({ { 2, 1 }, 0, vk::GraphAccess::Read, vk::PassUsage::Sampled,
-                     vk::PassStages::Fragment });
-    pass.uses.push({ { 3, 1 }, 1, vk::GraphAccess::Write, vk::PassUsage::Transfer,
-                     vk::PassStages::Transfer });
+    pass.uses.push({ { 1, 1 },
+                     0,
+                     vk::GraphAccess::Read,
+                     vk::PassUsage::Uniform,
+                     vk::PassStages::Vertex,
+                     { .size = 64 } });
+    pass.uses.push(
+        { { 2, 1 }, 0, vk::GraphAccess::Read, vk::PassUsage::Sampled, vk::PassStages::Fragment });
+    pass.uses.push(
+        { { 3, 1 }, 1, vk::GraphAccess::Write, vk::PassUsage::Transfer, vk::PassStages::Transfer });
     const auto layout = vk::GraphBindingLayout::for_pass(9, pass);
     const auto host = pass.uses[usize()].binding, read = pass.uses[usize(1)].binding,
                write = pass.uses[usize(2)].binding;
@@ -2189,12 +2199,13 @@ TEST(GraphBindings, PhysicalSlotsIgnoreOnlyReadOnlyHostBufferRotation) {
             };
             bindings.bind(host, host_binding.clone()).unwrap();
             bindings
-                .bind(read,
-                      rstd::sync::Arc<dyn<vk::GraphBinding>>::make(
-                          vrento_test::graph_vulkan::RecordingTextureBinding {
-                              vk::GraphTextureBinding(views[reader]),
-                              rstd::sync::Arc<rstd::sync::Mutex<Vec<vk::PassResourceUse>>>::make() }),
-                      physical(reader))
+                .bind(
+                    read,
+                    rstd::sync::Arc<dyn<vk::GraphBinding>>::make(
+                        vrento_test::graph_vulkan::RecordingTextureBinding {
+                            vk::GraphTextureBinding(views[reader]),
+                            rstd::sync::Arc<rstd::sync::Mutex<Vec<vk::PassResourceUse>>>::make() }),
+                    physical(reader))
                 .unwrap();
             bindings
                 .bind(write,
@@ -2212,7 +2223,7 @@ TEST(GraphBindings, PhysicalSlotsIgnoreOnlyReadOnlyHostBufferRotation) {
             EXPECT_EQ(source.texture().identity(), views[reader].texture().identity());
             EXPECT_EQ(target.texture().identity(), views[writer].texture().identity());
             if (reader != writer) {
-                auto work = queue.Begin().unwrap();
+                auto work    = queue.Begin().unwrap();
                 auto blocked = work.commands()->UseTexture(
                     { source, tex::Access::TransferDestination, tex::Stages::Transfer });
                 ASSERT_TRUE(blocked.is_err());

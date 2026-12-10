@@ -10,10 +10,8 @@ using namespace rstd::literals;
 
 namespace vrento::vulkan
 {
-auto graphics_buffer_read(const fg::FrameGraphBuilder& graph,
-                                 const pass::GraphResources&  resources,
-                                 resource::BufferUseHandle    use)
-    -> Result<GraphicsBufferRead, GraphError> {
+auto graphics_buffer_read(const fg::FrameGraphBuilder& graph, const pass::GraphResources& resources,
+                          resource::BufferUseHandle use) -> Result<GraphicsBufferRead, GraphError> {
     auto entry = resources.buffer(use);
     if (! entry) return Err(GraphError { GraphErrorKind::MissingResource });
     auto content = pass::ContentRef::bind(
@@ -32,8 +30,8 @@ auto graphics_buffer_read(const fg::FrameGraphBuilder& graph,
 }
 
 auto graphics_buffer_reads(const fg::FrameGraphBuilder&     graph,
-                                  const pass::GraphResources&      resources,
-                                  slice<resource::BufferUseHandle> uses)
+                           const pass::GraphResources&      resources,
+                           slice<resource::BufferUseHandle> uses)
     -> Result<Vec<GraphicsBufferRead>, GraphError> {
     auto reads = Vec<GraphicsBufferRead>::with_capacity(uses.len());
     for (auto use : uses) {
@@ -69,7 +67,7 @@ auto graphics_io(const GraphicsPassResources& resources, GraphSerial kind) -> Vu
 }
 
 auto resolve_graphics_inputs(const fg::FrameGraphBuilder& graph, PassId id,
-                                    GraphicsPassResources resources)
+                             GraphicsPassResources resources)
     -> Result<GraphicsPassResources, GraphError> {
     Option<GraphicsAttachment>* attachments[] { &resources.attachments.color,
                                                 &resources.attachments.depth,
@@ -85,7 +83,7 @@ auto resolve_graphics_inputs(const fg::FrameGraphBuilder& graph, PassId id,
         const bool depth = attachment == &resources.attachments.depth;
         if (depth && ! value.aspect) {
             const auto* resource = graph.find_resource(version->resource);
-            value.aspect = Some(texture::Aspect(resource->aspects));
+            value.aspect         = Some(texture::Aspect(resource->aspects));
         }
         if (value.execution().load_aspects(depth ? value.depth_aspects() : 1u)) {
             if (! node->previous)
@@ -119,8 +117,8 @@ auto validate_graphics(const GraphicsPassResources& resources) -> Result<empty, 
 }
 
 auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id, pass::ContentRef target,
-                                   array<float, 4> clear, GraphSerial revision,
-                                   String name) -> Result<DeclaredContentPass, GraphError> {
+                            array<float, 4> clear, GraphSerial revision, String name)
+    -> Result<DeclaredContentPass, GraphError> {
     auto added = graph.add_pass(id, {}, rstd::move(name));
     if (added.is_err()) return Err(added.unwrap_err());
     auto output = pass::ContentRef::write(graph, id, target);
@@ -133,9 +131,8 @@ auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id, pass::Conte
     return Ok(DeclaredContentPass { published.unwrap(), output.unwrap() });
 }
 
-auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id,
-                                   fg::ResourceVersion target, array<float, 4> clear,
-                                   GraphSerial revision, String name)
+auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id, fg::ResourceVersion target,
+                            array<float, 4> clear, GraphSerial revision, String name)
     -> Result<PassInput, GraphError> {
     auto content = pass::ContentRef::bind(graph, target);
     if (content.is_err()) return Err(content.unwrap_err());
@@ -146,9 +143,9 @@ auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id,
 }
 
 auto prepare_graphics_layouts(resource_registry::RenderResourceSystem& resources,
-                                     const Device& device, slice<PassInput> descriptions,
-                                     Vec<PipelineLayoutRequirement> requirements,
-                                     PipelineLayoutPolicy           policy      )
+                              const Device& device, slice<PassInput> descriptions,
+                              Vec<PipelineLayoutRequirement> requirements,
+                              PipelineLayoutPolicy           policy)
     -> Result<PreparedGraphicsLayouts, resource::ResourceError> {
     for (const auto& desc : descriptions) {
         auto recipe = desc.get<GraphicsDrawDesc>();
@@ -179,7 +176,8 @@ auto register_graphics_factories(Renderer& renderer) -> Result<empty, GraphExecu
         Arc<dyn<PassFactory>>::make(TypedPassFactory<GraphicsClearDesc, GraphicsClearFactory> {}));
 }
 
-auto GraphicsDrawCommands::Record(GraphRecordContext& context) const -> Result<empty, GraphExecutionError> {
+auto GraphicsDrawCommands::Record(GraphRecordContext& context) const
+    -> Result<empty, GraphExecutionError> {
     if (! frame->visible) return Ok(empty {});
     auto recording = native_recording(context.submission, session);
     if (recording.is_err())

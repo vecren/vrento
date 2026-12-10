@@ -116,7 +116,7 @@ struct FramebufferAttachmentDesc {
     FramebufferAttachmentIdentity identity;
 
     FramebufferAttachmentDesc clone() const;
-    void clone_from(const FramebufferAttachmentDesc& other);
+    void                      clone_from(const FramebufferAttachmentDesc& other);
 };
 
 struct FramebufferResourceRequest {
@@ -155,7 +155,7 @@ struct RenderPassResourceDesc {
     bool          has_color_attachment { true };
     bool          has_resolve_attachment { false };
     bool          has_depth_attachment { false };
-    bool operator==(const RenderPassResourceDesc&) const = default;
+    bool          operator==(const RenderPassResourceDesc&) const = default;
 };
 
 struct PipelineResourceDesc {
@@ -203,8 +203,7 @@ bool SamePipelineCacheKey(const PipelineCacheKey& lhs, const PipelineCacheKey& r
 
 bool SameRenderPassCacheKey(const RenderPassCacheKey& lhs, const RenderPassCacheKey& rhs);
 
-bool SameFramebufferCacheKey(const FramebufferCacheKey& lhs,
-                                    const FramebufferCacheKey& rhs);
+bool SameFramebufferCacheKey(const FramebufferCacheKey& lhs, const FramebufferCacheKey& rhs);
 
 struct CanonicalCacheKeyData {
     rstd::size_t value { 0 };
@@ -283,20 +282,17 @@ auto WritePipelineShaderStages(PipelineKeyWriter& writer, slice<ShaderSpv> stage
     -> Vec<ShaderCode>;
 
 void WritePipelineVertexInput(PipelineKeyWriter&                       writer,
-                                     slice<VkVertexInputBindingDescription>   bindings,
-                                     slice<VkVertexInputAttributeDescription> attrs);
+                              slice<VkVertexInputBindingDescription>   bindings,
+                              slice<VkVertexInputAttributeDescription> attrs);
 
 void WritePipelineColorBlend(PipelineKeyWriter&                         writer,
-                                    const VkPipelineColorBlendAttachmentState& state);
+                             const VkPipelineColorBlendAttachmentState& state);
 
-void WritePipelineColorBlendState(PipelineKeyWriter&          writer,
-                                         const PipelineResourceDesc& desc);
+void WritePipelineColorBlendState(PipelineKeyWriter& writer, const PipelineResourceDesc& desc);
 
-void WritePipelineInputAssembly(PipelineKeyWriter&          writer,
-                                       const PipelineResourceDesc& desc);
+void WritePipelineInputAssembly(PipelineKeyWriter& writer, const PipelineResourceDesc& desc);
 
-void WritePipelineViewportState(PipelineKeyWriter&          writer,
-                                       const PipelineResourceDesc& desc);
+void WritePipelineViewportState(PipelineKeyWriter& writer, const PipelineResourceDesc& desc);
 
 void WritePipelineDynamicStates(PipelineKeyWriter& writer, slice<VkDynamicState> states);
 
@@ -312,10 +308,10 @@ inline void WritePipelineStencil(PipelineKeyWriter& writer, const T& state) {
 }
 
 void WritePipelineDepthStencil(PipelineKeyWriter&                           writer,
-                                      const VkPipelineDepthStencilStateCreateInfo& state);
+                               const VkPipelineDepthStencilStateCreateInfo& state);
 
 void WritePipelineRaster(PipelineKeyWriter&                            writer,
-                                const VkPipelineRasterizationStateCreateInfo& state);
+                         const VkPipelineRasterizationStateCreateInfo& state);
 
 inline rstd::uint32_t SampleMaskWordCount(VkSampleCountFlagBits samples) {
     auto count = static_cast<rstd::uint32_t>(samples);
@@ -323,7 +319,7 @@ inline rstd::uint32_t SampleMaskWordCount(VkSampleCountFlagBits samples) {
 }
 
 void WritePipelineMultisample(PipelineKeyWriter&                          writer,
-                                     const VkPipelineMultisampleStateCreateInfo& state);
+                              const VkPipelineMultisampleStateCreateInfo& state);
 
 RenderPassResourceDesc MakeRenderPassResourceDesc(const PipelineResourceRequest& request);
 
@@ -338,11 +334,12 @@ private:
     const PipelineResourceRequest request_;
 };
 
-FramebufferResourceDesc
-MakeFramebufferResourceDesc(const FramebufferResourceRequest& request);
+FramebufferResourceDesc MakeFramebufferResourceDesc(const FramebufferResourceRequest& request);
 
 inline void WriteRenderPassDesc(auto& writer, const RenderPassResourceDesc& desc) {
-    auto scalar = [&](auto value) { writer.writeU64(static_cast<rstd::uint64_t>(value)); };
+    auto scalar = [&](auto value) {
+        writer.writeU64(static_cast<rstd::uint64_t>(value));
+    };
     const bool has_resolve = desc.has_resolve_attachment;
     writer.writeBool(desc.has_color_attachment);
     scalar(desc.depth_format);
@@ -381,14 +378,14 @@ inline void WriteRenderPassDesc(auto& writer, const RenderPassResourceDesc& desc
 
 class RenderPassRuntimeKey {
     rstd::uint32_t fields_[27] {};
-    unsigned count_ {};
+    unsigned       count_ {};
     rstd::uint64_t hash_ { 14695981039346656037ULL };
 
     void writeU64(rstd::uint64_t value) {
         fields_[count_++] = static_cast<rstd::uint32_t>(value);
-        hash_ = (hash_ ^ value) * 1099511628211ULL;
+        hash_             = (hash_ ^ value) * 1099511628211ULL;
     }
-    void writeBool(bool value) { writeU64(value); }
+    void        writeBool(bool value) { writeU64(value); }
     friend void WriteRenderPassDesc<>(RenderPassRuntimeKey&, const RenderPassResourceDesc&);
 
 public:
@@ -408,23 +405,23 @@ FramebufferAttachmentIdentity ToFramebufferAttachmentIdentity(CanonicalCacheKeyD
 PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc);
 
 PipelineCacheKey MakePipelineVariantKey(const PipelineCacheKey&       state,
-                                               const RenderPassResourceDesc& render_pass);
+                                        const RenderPassResourceDesc& render_pass);
 
 struct PipelinePassSignature {
-    VkFormat color, depth;
+    VkFormat              color, depth;
     VkSampleCountFlagBits samples;
-    rstd::uint32_t attachments;
-    bool operator==(const PipelinePassSignature&) const = default;
+    rstd::uint32_t        attachments;
+    bool                  operator==(const PipelinePassSignature&) const = default;
 };
 
 auto MakePipelinePassSignature(const RenderPassResourceDesc& pass) -> PipelinePassSignature;
 
 struct ScopeFramebufferKey {
-    PipelinePassSignature          pass;
-    rstd::uint32_t                 width, height;
-    rstd::uintptr_t                views[3] {};
-    VkImageView                    native_views[3] {};
-    bool operator==(const ScopeFramebufferKey&) const = default;
+    PipelinePassSignature pass;
+    rstd::uint32_t        width, height;
+    rstd::uintptr_t       views[3] {};
+    VkImageView           native_views[3] {};
+    bool                  operator==(const ScopeFramebufferKey&) const = default;
 };
 
 auto MakePipelineVariantKey(u64 state, u64 generation, const RenderPassResourceDesc& pass)
@@ -464,7 +461,8 @@ struct Impl<hash::Hash, vrento::vulkan::ScopeFramebufferKey>
         requires Impled<H, hash::Hasher>
     void hash(H& state) const noexcept {
         const auto& key = this->self();
-        hash::hash_into((rstd::uint64_t(key.pass.color) << 32) | rstd::uint32_t(key.pass.depth), state);
+        hash::hash_into((rstd::uint64_t(key.pass.color) << 32) | rstd::uint32_t(key.pass.depth),
+                        state);
         hash::hash_into((rstd::uint32_t(key.pass.samples) << 3) | key.pass.attachments, state);
         hash::hash_into((rstd::uint64_t(key.width) << 32) | key.height, state);
         for (auto view : key.views) hash::hash_into(view, state);

@@ -61,15 +61,15 @@ GraphBindings::GraphBindings(const GraphBindingLayout& layout): layout_(layout) 
     for (usize i {}; i < layout_.versions().len(); ++i) entries_.push({});
 }
 
-auto GraphBindings::add_unique_physical(resource_registry::PhysicalBindingKey key) -> Option<usize> {
+auto GraphBindings::add_unique_physical(resource_registry::PhysicalBindingKey key)
+    -> Option<usize> {
     if (! physical_layout_ || unique_physical_) return None();
     unique_physical_ = Some(resource_registry::PhysicalBindingKey(key));
     return Some(physical_layout_->keys().len());
 }
 
 auto GraphBindings::physical_key(ref<dyn<GraphBinding>> binding, const GraphBindingInfo& info,
-                         bool written)
-    -> resource_registry::PhysicalBindingKey {
+                                 bool written) -> resource_registry::PhysicalBindingKey {
     const bool buffer = info.kind == GraphResourceKind::Buffer;
     // Host bytes stay immutable until retirement; their reads need no write alias state.
     if (buffer && ! written &&
@@ -85,8 +85,8 @@ auto GraphBindings::resolve(GraphBindingSlot slot) const [[clang::lifetimebound]
     return entry ? Some((*entry).as_ptr().as_ptr().as_ref()) : None();
 }
 
-auto GraphBindings::use(graph_texture::Submission& work, const PassResourceUse& access, PassId pass) const
-    -> Result<empty, GraphExecutionError> {
+auto GraphBindings::use(graph_texture::Submission& work, const PassResourceUse& access,
+                        PassId pass) const -> Result<empty, GraphExecutionError> {
     const auto index = usize(access.binding.index);
     if (index >= entries_.len() || ! entries_[index].binding)
         return Err(GraphExecutionError { GraphExecutionStage::Binding, pass, access.resource });
@@ -104,7 +104,8 @@ auto GraphTextureBinding::range(const PassResourceUse& use) const -> graph_textu
 }
 
 auto GraphTextureBinding::Release(graph_texture::Submission& work, rstd::uint32_t family,
-             const PassResourceUse& next) const -> Result<empty, GraphExecutionError> {
+                                  const PassResourceUse& next) const
+    -> Result<empty, GraphExecutionError> {
     auto native = rstd::any::downcast_ref<NativeTexture>(
                       graph_texture::BackendAccess::Storage(view_.texture())->backing.deref())
                       .unwrap();
@@ -138,7 +139,7 @@ auto GraphTextureBinding::Info() const -> GraphBindingInfo {
 }
 
 auto GraphTextureBinding::Use(graph_texture::Submission& work, const PassResourceUse& use,
-         const GraphBindingFrame& frame) const
+                              const GraphBindingFrame& frame) const
     -> Result<empty, GraphExecutionError> {
     if (! revision_matches(use, frame))
         return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, use.resource });
@@ -163,8 +164,7 @@ auto GraphTextureBinding::Use(graph_texture::Submission& work, const PassResourc
 }
 
 auto GraphUploadedBufferBinding::Info() const -> GraphBindingInfo {
-    if (! session_.valid() || ! allocation_ ||
-        allocation_.device() != *session_.device().handle())
+    if (! session_.valid() || ! allocation_ || allocation_.device() != *session_.device().handle())
         return { GraphResourceKind::Buffer, {}, 0 };
     return { GraphResourceKind::Buffer,
              { session_.epoch(), session_.epoch(), allocation_.identity() },
@@ -172,13 +172,15 @@ auto GraphUploadedBufferBinding::Info() const -> GraphBindingInfo {
 }
 
 auto GraphUploadedBufferBinding::Release(graph_texture::Submission&, rstd::uint32_t family,
-             const PassResourceUse& next) const -> Result<empty, GraphExecutionError> {
+                                         const PassResourceUse& next) const
+    -> Result<empty, GraphExecutionError> {
     if (family != session_.device().graphics_queue().family_index)
         return Err(GraphExecutionError { GraphExecutionStage::Unsupported, {}, next.resource });
     return Ok(empty {});
 }
 
-auto GraphUploadedBufferBinding::Use(graph_texture::Submission& work, const PassResourceUse& use) const
+auto GraphUploadedBufferBinding::Use(graph_texture::Submission& work,
+                                     const PassResourceUse&     use) const
     -> Result<empty, GraphExecutionError> {
     if (! session_.valid() || ! allocation_ ||
         allocation_.device() != *session_.device().handle() ||
@@ -191,8 +193,7 @@ auto GraphUploadedBufferBinding::Use(graph_texture::Submission& work, const Pass
     if (use.access == GraphAccess::Write) {
         bool declared {};
         for (auto range : writes_) declared |= use.range == range;
-        if (! declared || use.usage != PassUsage::Transfer ||
-            use.stages != PassStages::Transfer)
+        if (! declared || use.usage != PassUsage::Transfer || use.stages != PassStages::Transfer)
             return Err(GraphExecutionError { GraphExecutionStage::Access, {}, use.resource });
     }
     auto queue = native_queue(work, session_);
@@ -208,7 +209,8 @@ auto GraphUploadedBufferBinding::Use(graph_texture::Submission& work, const Pass
     return Ok(empty {});
 }
 
-auto detail::GraphicsScopePlan::compile(const GraphicsDescription& description) -> GraphicsScopePlan {
+auto detail::GraphicsScopePlan::compile(const GraphicsDescription& description)
+    -> GraphicsScopePlan {
     using enum ScopeAttachmentRole;
     GraphicsScopePlan plan;
     plan.signature.has_color_attachment = false;
@@ -222,11 +224,10 @@ auto detail::GraphicsScopePlan::compile(const GraphicsDescription& description) 
         const auto load         = attachment_load(attachment.load);
         const auto store        = attachment_store(attachment.store);
         if (role == Depth) {
-            signature.has_depth_attachment = true;
-            signature.depth_load_op        = load;
-            signature.depth_store_op       = store;
-            signature.depth_stencil_load_op =
-                attachment_load(attachment.effective_stencil_load());
+            signature.has_depth_attachment  = true;
+            signature.depth_load_op         = load;
+            signature.depth_store_op        = store;
+            signature.depth_stencil_load_op = attachment_load(attachment.effective_stencil_load());
             signature.depth_stencil_store_op =
                 attachment_store(attachment.effective_stencil_store());
             signature.depth_initial_layout = signature.depth_final_layout =
@@ -255,16 +256,20 @@ auto detail::GraphicsScopePlan::compile(const GraphicsDescription& description) 
     return plan;
 }
 
-void VulkanPassBackends::set_scopes(Box<dyn<GraphicsScopeBackend>> scopes) { scopes_ = Some(rstd::move(scopes)); }
+void VulkanPassBackends::set_scopes(Box<dyn<GraphicsScopeBackend>> scopes) {
+    scopes_ = Some(rstd::move(scopes));
+}
 
-auto VulkanPassBackends::prepare_scope(const GraphicsDescription& description, const GraphPrepareContext& context)
+auto VulkanPassBackends::prepare_scope(const GraphicsDescription& description,
+                                       const GraphPrepareContext& context)
     -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
               GraphExecutionError> {
     if (scopes_.is_none()) return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
     return (*scopes_)->Prepare(description, context);
 }
 
-auto VulkanPassBackends::bind(GraphSerial kind, GraphIndex schema, Box<dyn<VulkanPassBackend>> backend)
+auto VulkanPassBackends::bind(GraphSerial kind, GraphIndex schema,
+                              Box<dyn<VulkanPassBackend>> backend)
     -> Result<empty, GraphExecutionError> {
     if (! kind || ! schema) return Err(GraphExecutionError { GraphExecutionStage::Schema });
     for (const auto& entry : entries_)
@@ -293,9 +298,9 @@ auto VulkanPassBackends::resolve_passes(const VulkanPassSet& graph, slice<GraphI
     return Ok(rstd::sync::Arc<Vec<usize>>::make(rstd::move(routes)));
 }
 
-auto VulkanPassBackends::prepare_at(usize slot, const PassExecutionInfo& pass, const GraphPrepareContext& context)
-    -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<VulkanPass>>>,
-              GraphExecutionError> {
+auto VulkanPassBackends::prepare_at(usize slot, const PassExecutionInfo& pass,
+                                    const GraphPrepareContext& context)
+    -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<VulkanPass>>>, GraphExecutionError> {
     if (slot >= entries_.len() || entries_[slot].kind != pass.kind ||
         entries_[slot].schema != pass.schema_version)
         return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
@@ -303,8 +308,7 @@ auto VulkanPassBackends::prepare_at(usize slot, const PassExecutionInfo& pass, c
 }
 
 auto VulkanPassBackends::prepare(const PassExecutionInfo& pass, const GraphPrepareContext& context)
-    -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<VulkanPass>>>,
-              GraphExecutionError> {
+    -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<VulkanPass>>>, GraphExecutionError> {
     for (usize i {}; i < entries_.len(); ++i)
         if (entries_[i].kind == pass.kind && entries_[i].schema == pass.schema_version)
             return prepare_at(i, pass, context);
@@ -317,7 +321,8 @@ auto PreparedGraphProgram::scope_count() const -> usize {
     if (auto prepared = data_->prepared.get()) return (*prepared)->scope_count;
     return progress->prepared.scope_count;
 }
-auto GraphBindings::physical_writes(slice<resource_registry::PhysicalBindingKey> physical) const -> Vec<bool> {
+auto GraphBindings::physical_writes(slice<resource_registry::PhysicalBindingKey> physical) const
+    -> Vec<bool> {
     const auto versions     = layout_.versions();
     const auto participates = [&](usize i) {
         return versions[i].used && ! physical[i].excluded;
@@ -393,27 +398,30 @@ auto GraphBindings::bind(GraphBindingSlot slot, rstd::sync::Arc<dyn<GraphBinding
     return Ok(empty {});
 }
 
-auto GraphBindings::freeze(const DeviceSession& session, slice<GraphBindingRequirement> resources,
-                           graph_texture::Submission* work, GraphPhysicalSlots* cached) &&
-    -> Result<GraphBindings, GraphExecutionError> {
+auto GraphBindings::freeze(
+    const DeviceSession& session, slice<GraphBindingRequirement> resources,
+    graph_texture::Submission* work,
+    GraphPhysicalSlots*        cached) && -> Result<GraphBindings, GraphExecutionError> {
     auto* probe    = detail::GraphProbe::current();
     auto  validate = detail::GraphProbe::span(probe, detail::GraphWork::ValidateBindings);
-    auto entries = rstd::move(entries_);
+    auto  entries  = rstd::move(entries_);
     if (! session.valid() || session.lost())
-        return Err(GraphExecutionError {
-            GraphExecutionStage::Device,
-            {},
-            {},
-            session.lost() ? GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST)
-                           : GraphExecutionCause::Reason(GraphFailure::Closed) });
-    auto versions = layout_.versions();
+        return Err(GraphExecutionError { GraphExecutionStage::Device,
+                                         {},
+                                         {},
+                                         session.lost()
+                                             ? GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST)
+                                             : GraphExecutionCause::Reason(GraphFailure::Closed) });
+    auto                                       versions = layout_.versions();
     Vec<resource_registry::PhysicalBindingKey> temporary;
-    auto& physical = cached ? cached->keys_ : temporary;
+    auto&                                      physical = cached ? cached->keys_ : temporary;
     bool reuse_slots = cached && cached->layout_ && matches(*cached->layout_);
     if (cached) {
         if (! reuse_slots) {
             cached->layout_ = None();
-            physical.resize_with(versions.len(), [] { return resource_registry::PhysicalBindingKey {}; });
+            physical.resize_with(versions.len(), [] {
+                return resource_registry::PhysicalBindingKey {};
+            });
         }
     } else {
         physical.reserve(versions.len());
@@ -432,8 +440,7 @@ auto GraphBindings::freeze(const DeviceSession& session, slice<GraphBindingRequi
                 GraphExecutionError { GraphExecutionStage::Binding, version.first_pass, id });
         auto info = (*entry)->Info();
         if (info.identity.device != session.epoch() || info.identity.epoch != session.epoch())
-            return Err(
-                GraphExecutionError { GraphExecutionStage::Device, version.first_pass, id });
+            return Err(GraphExecutionError { GraphExecutionStage::Device, version.first_pass, id });
         if (! resources.is_empty()) {
             const auto& resource = resources[usize(version.resource)];
             if ((resource.check_revision && version.version.version == 0 &&
@@ -443,15 +450,15 @@ auto GraphBindings::freeze(const DeviceSession& session, slice<GraphBindingRequi
                 (info.kind == GraphResourceKind::Texture &&
                  (resource.mip_levels > info.mip_levels || resource.layers > info.layers ||
                   (resource.aspects & ~info.aspects))))
-                return Err(GraphExecutionError {
-                    GraphExecutionStage::Binding, version.first_pass, id });
+                return Err(
+                    GraphExecutionError { GraphExecutionStage::Binding, version.first_pass, id });
         }
         auto key = physical_key((*entry).deref(), info, version.written);
         if (cached) {
             if (reuse_slots && key != physical[i]) {
                 // A failed freeze may leave only a prefix updated.
                 cached->layout_ = None();
-                reuse_slots = false;
+                reuse_slots     = false;
             }
             if (! reuse_slots) physical[i] = key;
         } else {
@@ -459,12 +466,12 @@ auto GraphBindings::freeze(const DeviceSession& session, slice<GraphBindingRequi
         }
     }
     (void)validate.finish();
-    auto classify = detail::GraphProbe::span(probe, detail::GraphWork::ClassifyAliases);
+    auto      classify = detail::GraphProbe::span(probe, detail::GraphWork::ClassifyAliases);
     Vec<bool> local_written;
     if (! reuse_slots) {
         auto written = physical_writes(physical.as_slice());
         if (cached) {
-            cached->layout_ = Some(GraphBindingLayout(layout_));
+            cached->layout_  = Some(GraphBindingLayout(layout_));
             cached->written_ = rstd::move(written);
         } else {
             local_written = rstd::move(written);
@@ -482,8 +489,7 @@ auto GraphBindings::freeze(const DeviceSession& session, slice<GraphBindingRequi
         if (probe) probe->count(detail::GraphEvent::FrozenSlots);
         const auto& version = versions[i];
         bool        read_only =
-            (resources.is_empty() || resources[usize(version.resource)].imported) &&
-            ! written[i];
+            (resources.is_empty() || resources[usize(version.resource)].imported) && ! written[i];
         if (read_only && work) {
             if (auto view = (*entry)->Texture()) {
                 auto recorded = texture_recorded_in(*work, session, *view);
@@ -508,20 +514,19 @@ auto GraphBindings::freeze(const DeviceSession& session, slice<GraphBindingRequi
             entry    = frozen.unwrap();
             selected = nullptr;
         } else {
-            selected = entries[i].frame.native_
-                           ? detail::builtin_texture_binding((*entry).deref())
-                           : nullptr;
+            selected = entries[i].frame.native_ ? detail::builtin_texture_binding((*entry).deref())
+                                                : nullptr;
         }
     }
     physical_layout_ = None();
     physical_slots_  = {};
     unique_physical_ = None();
-    entries_ = rstd::move(entries);
+    entries_         = rstd::move(entries);
     return Ok(rstd::move(*this));
 }
 
-auto PreparedGraphProgram::group_end(slice<PassExecutionInfo> passes, slice<GraphIndex> order, usize first)
-    -> usize {
+auto PreparedGraphProgram::group_end(slice<PassExecutionInfo> passes, slice<GraphIndex> order,
+                                     usize first) -> usize {
     auto last = first;
     while (last + usize(1) < order.len() &&
            merge_graphics(passes[usize(order[last])], passes[usize(order[last + usize(1)])]))
@@ -529,12 +534,13 @@ auto PreparedGraphProgram::group_end(slice<PassExecutionInfo> passes, slice<Grap
     return last;
 }
 
-auto PreparedGraphProgram::group_description(const GraphicsDescription& first, const GraphicsDescription& last)
+auto PreparedGraphProgram::group_description(const GraphicsDescription& first,
+                                             const GraphicsDescription& last)
     -> GraphicsDescription {
     auto description = GraphicsDescription(first);
     if (description.color) description.color->store = last.color->store;
     if (description.depth) {
-        description.depth->store = last.depth->store;
+        description.depth->store         = last.depth->store;
         description.depth->stencil_store = last.depth->stencil_store;
     }
     if (description.resolve) description.resolve->store = last.resolve->store;
@@ -594,14 +600,14 @@ auto PreparedGraphProgram::begin_preparation(DeviceSession session, VulkanPassSe
     auto frozen = rstd::move(bindings).freeze(session, graph.resources(), work, physical);
     if (frozen.is_err()) return Err(frozen.unwrap_err());
     auto store = detail::GraphProbe::span(probe, detail::GraphWork::StoreProgram);
-    auto data = rstd::sync::Arc<Data>::make(
+    auto data  = rstd::sync::Arc<Data>::make(
         rstd::move(session), rstd::move(graph), rstd::move(frozen).unwrap());
     {
         auto initial = data.get_mut().unwrap();
         if (work) initial->receipt = Some(work->receipt());
         initial->merge_scopes = merge_scopes;
         initial->execution    = rstd::move(execution);
-        const auto count = initial->plan.order.len();
+        const auto count      = initial->plan.order.len();
         if (count == usize()) {
             (void)initial->prepared.set({});
         } else {
@@ -613,20 +619,17 @@ auto PreparedGraphProgram::begin_preparation(DeviceSession session, VulkanPassSe
     return Ok(PreparedGraphProgram(rstd::move(data)));
 }
 
-auto PreparedGraphProgram::begin_prepare(DeviceSession session, VulkanPassSet graph, GraphBindings bindings,
-                                         bool merge_scopes, graph_texture::Submission* work)
+auto PreparedGraphProgram::begin_prepare(DeviceSession session, VulkanPassSet graph,
+                                         GraphBindings bindings, bool merge_scopes,
+                                         graph_texture::Submission* work)
     -> Result<PreparedGraphProgram, GraphExecutionError> {
-    return begin_preparation(rstd::move(session),
-                             rstd::move(graph),
-                             rstd::move(bindings),
-                             merge_scopes,
-                             work,
-                             None());
+    return begin_preparation(
+        rstd::move(session), rstd::move(graph), rstd::move(bindings), merge_scopes, work, None());
 }
 
-auto PreparedGraphProgram::prepare(DeviceSession session, VulkanPassSet graph, GraphBindings bindings,
-                                   VulkanPassBackends& backends, bool merge_scopes,
-                                   graph_texture::Submission* work)
+auto PreparedGraphProgram::prepare(DeviceSession session, VulkanPassSet graph,
+                                   GraphBindings bindings, VulkanPassBackends& backends,
+                                   bool merge_scopes, graph_texture::Submission* work)
     -> Result<PreparedGraphProgram, GraphExecutionError> {
     auto started = begin_prepare(
         rstd::move(session), rstd::move(graph), rstd::move(bindings), merge_scopes, work);
@@ -643,8 +646,7 @@ auto PreparedGraphProgram::record_batch(usize batch, graph_texture::Submission& 
     if (! prepared) return Err(GraphExecutionError { GraphExecutionStage::Record });
     if (data_->receipt && ! data_->receipt->same(work.receipt()))
         return Err(GraphExecutionError { GraphExecutionStage::Binding });
-    if (batch >= data_->plan.batches.len() ||
-        data_->plan.batches[batch].passes.len() != usize(1))
+    if (batch >= data_->plan.batches.len() || data_->plan.batches[batch].passes.len() != usize(1))
         return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
     const auto* group = (*prepared)->singleton_group(batch);
     if (! group) return Err(GraphExecutionError { GraphExecutionStage::Unsupported });
@@ -664,9 +666,9 @@ auto PreparedGraphProgram::record_batch(usize batch, graph_texture::Submission& 
                                 data_->counters);
 }
 
-auto PreparedGraphProgram::record(graph_texture::Submission& work) const -> Result<empty, GraphExecutionError> {
-    auto span =
-        detail::GraphProbe::span(detail::GraphProbe::current(), detail::GraphWork::Record);
+auto PreparedGraphProgram::record(graph_texture::Submission& work) const
+    -> Result<empty, GraphExecutionError> {
+    auto span = detail::GraphProbe::span(detail::GraphProbe::current(), detail::GraphWork::Record);
     auto prepared = data_->prepared.get();
     if (! prepared) return Err(GraphExecutionError { GraphExecutionStage::Record });
     if (data_->receipt && ! data_->receipt->same(work.receipt()))
@@ -691,8 +693,8 @@ auto PreparedGraphProgram::record(graph_texture::Submission& work) const -> Resu
         auto last = group.last;
         if (last > first)
             for (usize index = first; index <= last; ++index) {
-                auto        slot = usize(data_->plan.order[index]);
-                const auto& pass = data_->graph.passes()[slot];
+                auto        slot     = usize(data_->plan.order[index]);
+                const auto& pass     = data_->graph.passes()[slot];
                 auto        accessed = record_pass_access(
                     data_->session, pass, data_->bindings, work, data_->access_order(slot));
                 if (accessed.is_err()) {
@@ -705,18 +707,17 @@ auto PreparedGraphProgram::record(graph_texture::Submission& work) const -> Resu
         for (usize index = first; index <= last; ++index) {
             auto        slot = usize(data_->plan.order[index]);
             const auto& pass = data_->graph.passes()[slot];
-            auto        recorded =
-                record_prepared_pass(data_->session,
-                                     pass,
-                                     data_->bindings,
-                                     (*prepared)->passes[index].commands,
-                                     group.scope,
-                                     work,
-                                     index == first,
-                                     index == last,
-                                     first == last,
-                                     first == last ? data_->access_order(slot) : None(),
-                                     data_->counters);
+            auto recorded = record_prepared_pass(data_->session,
+                                                 pass,
+                                                 data_->bindings,
+                                                 (*prepared)->passes[index].commands,
+                                                 group.scope,
+                                                 work,
+                                                 index == first,
+                                                 index == last,
+                                                 first == last,
+                                                 first == last ? data_->access_order(slot) : None(),
+                                                 data_->counters);
             if (recorded.is_err()) return Err(recorded.unwrap_err());
         }
         first = last + usize(1);
@@ -724,14 +725,12 @@ auto PreparedGraphProgram::record(graph_texture::Submission& work) const -> Resu
     return Ok(empty {});
 }
 
-auto detail::builtin_texture_binding(ref<dyn<GraphBinding>> binding)
-    -> const GraphTextureBinding* {
+auto detail::builtin_texture_binding(ref<dyn<GraphBinding>> binding) -> const GraphTextureBinding* {
     if (binding.concrete_type_id() != rstd::any::TypeId::of<GraphTextureBinding>()) return nullptr;
     return static_cast<const GraphTextureBinding*>(binding.as_raw_ptr());
 }
 
-auto GraphBindings::use_compiled(const DeviceSession&       session,
-                                 graph_texture::Submission& work,
+auto GraphBindings::use_compiled(const DeviceSession& session, graph_texture::Submission& work,
                                  TextureRecording*& recorder, const PassResourceUse& access,
                                  graph_texture::AccessState target, PassId pass) const
     -> Result<empty, GraphExecutionError> {
@@ -766,8 +765,8 @@ auto GraphBindings::use_compiled(const DeviceSession&       session,
 }
 
 auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& pass,
-                               const GraphBindings& bindings, graph_texture::Submission& work,
-                               Option<slice<detail::CompiledResourceUse>> order)
+                        const GraphBindings& bindings, graph_texture::Submission& work,
+                        Option<slice<detail::CompiledResourceUse>> order)
     -> Result<empty, GraphExecutionError> {
     auto* probe       = detail::GraphProbe::current();
     auto  access      = detail::GraphProbe::span(probe, detail::GraphWork::PassAccess);
@@ -800,13 +799,12 @@ auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& p
 }
 
 auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo& pass,
-                                 const GraphBindings&                    bindings,
-                                 const rstd::sync::Arc<dyn<VulkanPass>>& prepared,
-                                 const Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>& scope,
-                                 graph_texture::Submission& work, bool enter,
-                                 bool leave, bool access,
-                                 Option<slice<detail::CompiledResourceUse>> access_order,
-                                 const Option<rstd::sync::Arc<ExecutionCounters>>& counters)
+                          const GraphBindings&                                       bindings,
+                          const rstd::sync::Arc<dyn<VulkanPass>>&                    prepared,
+                          const Option<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>& scope,
+                          graph_texture::Submission& work, bool enter, bool leave, bool access,
+                          Option<slice<detail::CompiledResourceUse>>        access_order,
+                          const Option<rstd::sync::Arc<ExecutionCounters>>& counters)
     -> Result<empty, GraphExecutionError> {
     auto fail = [&](GraphExecutionError error) -> Result<empty, GraphExecutionError> {
         error.pass = pass.id;
@@ -874,13 +872,13 @@ auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo&
         for (const auto* attachment : attachments) {
             if (! *attachment) continue;
             const auto& declared = **attachment;
-            const bool  depth = attachment == &pass.graphics->depth;
+            const bool  depth    = attachment == &pass.graphics->depth;
             if (declared.store != AttachmentStore::Discard &&
                 (! depth || declared.effective_stencil_store() != AttachmentStore::Discard))
                 continue;
             auto binding = bindings.resolve(declared.binding);
             if (! binding) return fail(GraphExecutionError { GraphExecutionStage::Binding });
-            auto view    = (*binding)->Texture();
+            auto view = (*binding)->Texture();
             if (view.is_none()) return fail(GraphExecutionError { GraphExecutionStage::Binding });
             if (depth) {
                 const auto aspects = graph_texture::aspect_mask(graph_texture::attachment_aspect(
@@ -899,8 +897,7 @@ auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo&
     return Ok(empty {});
 }
 
-auto merge_graphics(const PassExecutionInfo& previous, const PassExecutionInfo& next)
-    -> bool {
+auto merge_graphics(const PassExecutionInfo& previous, const PassExecutionInfo& next) -> bool {
     if (! previous.graphics || ! next.graphics || previous.queue != next.queue) return false;
     const auto& a = *previous.graphics;
     const auto& b = *next.graphics;
@@ -917,9 +914,8 @@ auto merge_graphics(const PassExecutionInfo& previous, const PassExecutionInfo& 
         if (before.resource != after.resource ||
             (role != 2 &&
              (before.store != AttachmentStore::Store || after.load != AttachmentLoad::Load)) ||
-            (role == 1 &&
-             (before.effective_stencil_store() != AttachmentStore::Store ||
-              after.effective_stencil_load() != AttachmentLoad::Load)) ||
+            (role == 1 && (before.effective_stencil_store() != AttachmentStore::Store ||
+                           after.effective_stencil_load() != AttachmentLoad::Load)) ||
             (role == 2 && after.load != AttachmentLoad::Discard))
             return false;
     }

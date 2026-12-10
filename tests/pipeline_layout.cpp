@@ -83,8 +83,9 @@ TEST(PreparedGraphicsResources, SharedBindingsAndDescriptorLifetime) {
     namespace resource = vrento::resource;
     auto created       = DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
-    auto session   = created.unwrap();
-    auto resources = rstd::sync::Arc<rstd::sync::Mutex<vrento::resource_registry::RenderResourceSystem>>::make();
+    auto session = created.unwrap();
+    auto resources =
+        rstd::sync::Arc<rstd::sync::Mutex<vrento::resource_registry::RenderResourceSystem>>::make();
     ASSERT_TRUE(resources->lock().unwrap()->Initialize(session));
     resource::ResourcePlan    plan { .generation = u64(1) };
     resource::BufferUseHandle buffer { .index = u64(), .generation = u64(1) };
@@ -96,8 +97,10 @@ TEST(PreparedGraphicsResources, SharedBindingsAndDescriptorLifetime) {
               .lifetime   = resource::BufferLifetimeClass::Dynamic } });
     SharedBytes bytes;
     auto        provider = dyn<resource::BufferContentProvider>::from_ref(bytes);
-    auto        transaction =
-        resources->lock().unwrap()->BeginPreparePlan(plan, { .buffer = Some(provider.as_mut_ref()) }).unwrap();
+    auto transaction     = resources->lock()
+                               .unwrap()
+                               ->BeginPreparePlan(plan, { .buffer = Some(provider.as_mut_ref()) })
+                               .unwrap();
     EXPECT_EQ(resources->lock().unwrap()->ContinuePreparePlan(transaction).unwrap(),
               vrento::resource_registry::ResourcePrepareProgress::Complete);
     resources->lock().unwrap()->CommitPreparePlan(transaction).unwrap();

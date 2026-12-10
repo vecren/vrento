@@ -66,10 +66,14 @@ class GraphProbe {
         "prepare.finish"_str,
     };
     static constexpr ref<str> event_labels_[] {
-        "freeze.slots"_str,          "record.uses"_str,
-        "access.first_texture"_str,  "access.repeated_texture"_str,
-        "access.image_barriers"_str, "access.retained_views"_str,
-        "access.reused_views"_str,    "freeze.physical_slots_hit"_str,
+        "freeze.slots"_str,
+        "record.uses"_str,
+        "access.first_texture"_str,
+        "access.repeated_texture"_str,
+        "access.image_barriers"_str,
+        "access.retained_views"_str,
+        "access.reused_views"_str,
+        "freeze.physical_slots_hit"_str,
         "freeze.physical_slots_miss"_str,
     };
     static_assert(sizeof(work_labels_) / sizeof(work_labels_[0]) == unsigned(GraphWork::Count));

@@ -420,10 +420,9 @@ auto PipelineResourceSystem::CreateGraphicsPipeline(PipelineResourceRequest requ
         *m_device, rstd::move(request), *m_render_pass_cache, *m_pipeline_layouts);
 }
 
-auto
-create_pipeline_resource(const Device& device, const PipelineResourceDesc& desc,
-                         const RenderPassResourceDesc& signature, const vvk::RenderPass& pass,
-                         const Arc<PipelineLayoutResourceEntry>& layout, VkPipelineCache cache)
+auto create_pipeline_resource(const Device& device, const PipelineResourceDesc& desc,
+                              const RenderPassResourceDesc& signature, const vvk::RenderPass& pass,
+                              const Arc<PipelineLayoutResourceEntry>& layout, VkPipelineCache cache)
     -> Result<Arc<PipelineResourceEntry>, resource::ResourceError> {
     auto               started = rstd::time::Instant::now();
     GraphicsPipeline   pipeline;
@@ -501,8 +500,7 @@ auto PipelineLayoutRegistry::Ensure(const Device& device, const PipelineLayoutRe
     }
     rstd::slice_::sort_unstable_by(push_constants.as_mut_slice().as_mut_ref(),
                                    [](const auto& lhs, const auto& rhs) {
-                                       if (lhs.offset != rhs.offset)
-                                           return lhs.offset < rhs.offset;
+                                       if (lhs.offset != rhs.offset) return lhs.offset < rhs.offset;
                                        if (lhs.size != rhs.size) return lhs.size < rhs.size;
                                        return lhs.stage_flags < rhs.stage_flags;
                                    });
@@ -521,8 +519,7 @@ auto PipelineLayoutRegistry::Ensure(const Device& device, const PipelineLayoutRe
         }
     }
 
-    auto vk_push_constants =
-        Vec<VkPushConstantRange>::with_capacity(schema.push_constants.len());
+    auto vk_push_constants = Vec<VkPushConstantRange>::with_capacity(schema.push_constants.len());
     for (const auto& range : schema.push_constants) {
         vk_push_constants.push(VkPushConstantRange {
             .stageFlags = range.stage_flags,
@@ -546,8 +543,8 @@ auto PipelineLayoutRegistry::Ensure(const Device& device, const PipelineLayoutRe
         return Err(resource::ResourceError {
             .kind    = resource::ResourceErrorKind::BackendFailure,
             .message = rstd::format("create pipeline layout failed"),
-            .source  = Some(
-                resource::ResourceErrorSource::Native(static_cast<rstd::int32_t>(created))),
+            .source =
+                Some(resource::ResourceErrorSource::Native(static_cast<rstd::int32_t>(created))),
         });
     }
 
@@ -581,9 +578,9 @@ void PipelineLayoutRegistry::PruneExpired() {
         });
 }
 
-auto FramebufferRegistry::CreateFramebuffer(const Device& device, VkRenderPass pass, VkExtent2D extent,
-                                            rstd::uint32_t layers, slice<VkImageView> views,
-                                            detail::GraphicsProbe* probe)
+auto FramebufferRegistry::CreateFramebuffer(const Device& device, VkRenderPass pass,
+                                            VkExtent2D extent, rstd::uint32_t layers,
+                                            slice<VkImageView> views, detail::GraphicsProbe* probe)
     -> Result<vvk::Framebuffer, resource::ResourceError> {
     auto creation = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferCreate);
     VkFramebufferCreateInfo info {
@@ -599,10 +596,9 @@ auto FramebufferRegistry::CreateFramebuffer(const Device& device, VkRenderPass p
     vvk::Framebuffer framebuffer;
     auto created = device.observe_result(device.handle().CreateFramebuffer(info, framebuffer));
     if (created != VK_SUCCESS)
-        return Err(
-            resource::ResourceError { .message = "create framebuffer failed"_Str,
-                                      .source  = Some(resource::ResourceErrorSource::Native(
-                                          static_cast<rstd::int32_t>(created))) });
+        return Err(resource::ResourceError { .message = "create framebuffer failed"_Str,
+                                             .source  = Some(resource::ResourceErrorSource::Native(
+                                                 static_cast<rstd::int32_t>(created))) });
     return Ok(rstd::move(framebuffer));
 }
 
@@ -616,8 +612,8 @@ auto FramebufferRegistry::TryEnsure(const Device& device, const FramebufferResou
     }
 
     auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferKey);
-    auto desc   = MakeFramebufferResourceDesc(request);
-    auto key    = MakeFramebufferCacheKey(desc);
+    auto desc     = MakeFramebufferResourceDesc(request);
+    auto key      = MakeFramebufferCacheKey(desc);
     (void)key_work.finish();
     auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferLookup);
     auto slot   = m_entries.get_mut(key);
@@ -638,8 +634,8 @@ auto FramebufferRegistry::TryEnsure(const Device& device, const FramebufferResou
     for (const auto& attachment : desc.attachments)
         attachment_views.push(VkImageView(attachment.view));
 
-    auto created = CreateFramebuffer(device, desc.render_pass, desc.extent, desc.layers,
-                                     attachment_views.as_slice(), probe);
+    auto created = CreateFramebuffer(
+        device, desc.render_pass, desc.extent, desc.layers, attachment_views.as_slice(), probe);
     if (created.is_err()) return Err(rstd::move(created).unwrap_err());
     auto shared = Arc<vvk::Framebuffer>::make(rstd::move(created).unwrap());
     auto handle = NextHandle();
@@ -671,14 +667,14 @@ auto RenderPassRegistry::TryEnsure(const Device& device, const RenderPassResourc
                                    detail::GraphicsProbe* probe)
     -> Result<RenderPassResourceResult, resource::ResourceError> {
     if (LoadsUndefinedAttachment(desc)) return Err(InvalidLoad());
-    if (!m_last_key || m_last_key->desc != desc) {
+    if (! m_last_key || m_last_key->desc != desc) {
         auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassKey);
-        m_last_key = Some(KeyMemo { desc, MakeRenderPassCacheKey(desc) });
+        m_last_key    = Some(KeyMemo { desc, MakeRenderPassCacheKey(desc) });
         ++m_key_builds;
     }
-    const auto& key = m_last_key->key;
-    auto lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassLookup);
-    auto slot = m_entries.get_mut(key);
+    const auto& key    = m_last_key->key;
+    auto        lookup = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassLookup);
+    auto        slot   = m_entries.get_mut(key);
     (void)lookup.finish();
     if (slot.is_some()) {
         ++(**slot).observed_count;
@@ -786,12 +782,11 @@ auto RenderPassRegistry::CreateRenderPass(const Device& device, const RenderPass
     };
 
     VkSubpassDependency dependency {
-        .srcSubpass   = VK_SUBPASS_EXTERNAL,
-        .dstSubpass   = 0,
-        .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .srcSubpass = VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask =
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -813,25 +808,23 @@ auto RenderPassRegistry::CreateRenderPass(const Device& device, const RenderPass
         .pDependencies   = &dependency,
     };
     vvk::RenderPass pass;
-    auto created = device.observe_result(device.handle().CreateRenderPass(create, pass));
+    auto            created = device.observe_result(device.handle().CreateRenderPass(create, pass));
     if (created != VK_SUCCESS)
-        return Err(
-            resource::ResourceError { .message = "create render pass failed"_Str,
-                                      .source  = Some(resource::ResourceErrorSource::Native(
-                                          static_cast<rstd::int32_t>(created))) });
+        return Err(resource::ResourceError { .message = "create render pass failed"_Str,
+                                             .source  = Some(resource::ResourceErrorSource::Native(
+                                                 static_cast<rstd::int32_t>(created))) });
     return Ok(rstd::move(pass));
 }
 
-auto GraphicsScopeRegistry::TryEnsure(const Device& device, const RenderPassResourceDesc& desc, VkExtent2D extent,
-                                      slice<texture::TextureViewRef> views, slice<VkImageView> native_views,
-                                      detail::GraphicsProbe* probe, Lookup lookup)
-    -> Result<Resources, resource::ResourceError> {
+auto GraphicsScopeRegistry::TryEnsure(const Device& device, const RenderPassResourceDesc& desc,
+                                      VkExtent2D extent, slice<texture::TextureViewRef> views,
+                                      slice<VkImageView> native_views, detail::GraphicsProbe* probe,
+                                      Lookup lookup) -> Result<Resources, resource::ResourceError> {
     if (views.is_empty() || views.len() > usize(3) || views.len() != native_views.len())
-        return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::InvalidUse,
-                                              .message = "invalid scope attachments"_Str });
+        return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::InvalidUse,
+                                             .message = "invalid scope attachments"_Str });
 
-    AttachmentMatch attachments { .extent = extent,
-                                  .count  = unsigned(views.len().to_primitive()) };
+    AttachmentMatch attachments { .extent = extent, .count = unsigned(views.len().to_primitive()) };
     for (unsigned i {}; i < attachments.count; ++i) {
         const auto& owner           = texture::BackendAccess::ViewStorage(views[usize(i)]);
         attachments.views[i]        = reinterpret_cast<rstd::uintptr_t>(&*owner);
@@ -845,8 +838,8 @@ auto GraphicsScopeRegistry::TryEnsure(const Device& device, const RenderPassReso
         auto hit  = FindHint(*bucket, attachments, desc);
         if (hit) {
             detail::GraphicsProbe::record(probe, detail::GraphicsEvent::ScopeSlotHit);
-            return Ok(Resources { hit.pass->render_pass.clone(),
-                                  hit.framebuffer->framebuffer.clone() });
+            return Ok(
+                Resources { hit.pass->render_pass.clone(), hit.framebuffer->framebuffer.clone() });
         }
         detail::GraphicsProbe::record(probe, detail::GraphicsEvent::ScopeSlotMiss);
     }
@@ -857,8 +850,8 @@ auto GraphicsScopeRegistry::TryEnsure(const Device& device, const RenderPassReso
         device, **pass->value->render_pass, desc, attachments, views, native_views, probe);
     if (framebuffer.is_err()) return Err(rstd::move(framebuffer).unwrap_err());
     if (bucket) bucket->remember({ attachments.views[0], pass->handle, framebuffer->handle });
-    return Ok(Resources { pass->value->render_pass.clone(),
-                          framebuffer->value->framebuffer.clone() });
+    return Ok(
+        Resources { pass->value->render_pass.clone(), framebuffer->value->framebuffer.clone() });
 }
 
 void GraphicsScopeRegistry::PruneExpired(detail::GraphicsProbe* probe) {
@@ -870,8 +863,9 @@ void GraphicsScopeRegistry::PruneExpired(detail::GraphicsProbe* probe) {
     detail::GraphicsProbe::record(probe, detail::GraphicsEvent::FramebufferExpired, removed);
 }
 
-auto GraphicsScopeRegistry::TryEnsureRenderPass(const Device& device, const RenderPassResourceDesc& desc,
-                                                detail::GraphicsProbe* probe)
+auto GraphicsScopeRegistry::TryEnsureRenderPass(const Device&                 device,
+                                                const RenderPassResourceDesc& desc,
+                                                detail::GraphicsProbe*        probe)
     -> Result<Passes::Found, resource::ResourceError> {
     using enum detail::GraphicsEvent;
     if (RenderPassRegistry::LoadsUndefinedAttachment(desc))
@@ -894,8 +888,9 @@ auto GraphicsScopeRegistry::TryEnsureRenderPass(const Device& device, const Rend
 auto GraphicsScopeRegistry::TryEnsureFramebuffer(const Device& device, VkRenderPass pass,
                                                  const RenderPassResourceDesc&  desc,
                                                  const AttachmentMatch&         attachments,
-                                                 slice<texture::TextureViewRef> views, slice<VkImageView> native_views,
-                                                 detail::GraphicsProbe* probe)
+                                                 slice<texture::TextureViewRef> views,
+                                                 slice<VkImageView>             native_views,
+                                                 detail::GraphicsProbe*         probe)
     -> Result<Framebuffers::Found, resource::ResourceError> {
     using enum detail::GraphicsEvent;
     auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::FramebufferKey);
@@ -935,10 +930,10 @@ void PipelineBuild::execute(const Device& device) const {
     }
     auto created = [&]() -> Result<Arc<PipelineResourceEntry>, resource::ResourceError> {
         if (device.lost())
-            return Err(resource::ResourceError {
-                .message = "pipeline device lost"_Str,
-                .source  = Some(resource::ResourceErrorSource::Native(
-                    static_cast<rstd::int32_t>(VK_ERROR_DEVICE_LOST))) });
+            return Err(
+                resource::ResourceError { .message = "pipeline device lost"_Str,
+                                          .source  = Some(resource::ResourceErrorSource::Native(
+                                              static_cast<rstd::int32_t>(VK_ERROR_DEVICE_LOST))) });
         return create_pipeline_resource(
             device, *desc_, desc_->render_pass, **pass_, *layout_, ***cache_);
     }();
@@ -961,22 +956,22 @@ void PipelineBuild::execute(const Device& device) const {
 }
 
 auto PipelineRegistry::RequestRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
-                                     const RenderPassResourceDesc& render_pass, RenderPassRegistry& passes,
-                                     bool retry)
+                                     const RenderPassResourceDesc& render_pass,
+                                     RenderPassRegistry& passes, bool retry)
     -> Result<PipelineBuildRequest, resource::ResourceError> {
     if (! BindDevice(device))
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Device,
                                              .message = "pipeline device mismatch"_Str });
     auto found = CompatibleRecipe(recipe, render_pass);
-    if (!found)
-        return Err(resource::ResourceError {
-            .kind    = resource::ResourceErrorKind::MissingDefinition,
-            .message = "pipeline recipe missing or incompatible"_Str });
+    if (! found)
+        return Err(
+            resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
+                                      .message = "pipeline recipe missing or incompatible"_Str });
     auto key    = MakePipelineVariantKey(found->state, m_generation, render_pass);
     auto cached = m_entries.get(key);
     if (cached)
-        return Ok(PipelineBuildRequest { Arc<PipelineBuild>::make((**cached).pipeline.clone()),
-                                         false });
+        return Ok(
+            PipelineBuildRequest { Arc<PipelineBuild>::make((**cached).pipeline.clone()), false });
     auto pending = m_pending.get(key);
     if (pending) {
         if (! retry || (**pending)->status() != PipelineReadiness::Failed)
@@ -990,9 +985,8 @@ auto PipelineRegistry::RequestRecipe(const Device& device, resource::PipelineRec
     if (pass.is_err()) return Err(rstd::move(pass).unwrap_err());
     auto layout = found->layout.upgrade();
     if (! layout)
-        return Err(
-            resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
-                                      .message = "pipeline layout unavailable"_Str });
+        return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::MissingDefinition,
+                                             .message = "pipeline layout unavailable"_Str });
     if (! m_driver.handle(device)) {
         auto initialized = m_driver.initialize(device);
         if (initialized.is_err())
@@ -1004,17 +998,16 @@ auto PipelineRegistry::RequestRecipe(const Device& device, resource::PipelineRec
     }
     auto desc        = found->desc.clone();
     desc.render_pass = render_pass;
-    auto work        = Arc<PipelineBuild>::make(rstd::move(desc),
-                                                pass->render_pass.clone(),
-                                                rstd::move(layout),
-                                                m_driver.lease(device));
+    auto work        = Arc<PipelineBuild>::make(
+        rstd::move(desc), pass->render_pass.clone(), rstd::move(layout), m_driver.lease(device));
     ++m_stats.misses;
     (void)m_pending.insert(rstd::move(key), work.clone());
     return Ok(PipelineBuildRequest { rstd::move(work), true });
 }
 
 auto PipelineRegistry::TryEnsure(const Device& device, PipelineResourceRequest request,
-                                 RenderPassRegistry& render_pass_cache, PipelineLayoutRegistry& pipeline_layouts)
+                                 RenderPassRegistry&     render_pass_cache,
+                                 PipelineLayoutRegistry& pipeline_layouts)
     -> Result<vrento::Preparation<PipelineResourceResult>, resource::ResourceError> {
     auto desc  = MakePipelineResourceDesc(request);
     auto state = InternState(MakePipelineStateKey(desc));
@@ -1026,9 +1019,10 @@ auto PipelineRegistry::TryEnsure(const Device& device, PipelineResourceRequest r
         device, desc, desc.render_pass, rstd::move(key), render_pass_cache, pipeline_layouts);
 }
 
-auto PipelineRegistry::RegisterStateRecipe(const Device& device, const Arc<PipelineStateRecipe>& source,
-                                           resource::PipelineLayoutHandle layout_handle,
-                                           const PipelineLayoutRegistry&  layouts)
+auto PipelineRegistry::RegisterStateRecipe(const Device&                   device,
+                                           const Arc<PipelineStateRecipe>& source,
+                                           resource::PipelineLayoutHandle  layout_handle,
+                                           const PipelineLayoutRegistry&   layouts)
     -> Result<resource::PipelineRecipeHandle, resource::ResourceError> {
     if (! BindDevice(device))
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Device,
@@ -1041,9 +1035,8 @@ auto PipelineRegistry::RegisterStateRecipe(const Device& device, const Arc<Pipel
 
     auto layout = layouts.Resolve(layout_handle);
     if (! layout)
-        return Err(
-            resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
-                                      .message = "pipeline layout unavailable"_Str });
+        return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::MissingDefinition,
+                                             .message = "pipeline layout unavailable"_Str });
     auto desc            = MakePipelineResourceDesc(source->state());
     desc.pipeline_layout = layout_handle;
     desc.raster.depthClampEnable &= device.capabilities().depth_clamp;
@@ -1063,38 +1056,40 @@ auto PipelineRegistry::RegisterStateRecipe(const Device& device, const Arc<Pipel
 }
 
 auto PipelineRegistry::TryEnsureRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
-                                       const RenderPassResourceDesc& render_pass, RenderPassRegistry& passes,
-                                       PipelineLayoutRegistry& layouts)
+                                       const RenderPassResourceDesc& render_pass,
+                                       RenderPassRegistry& passes, PipelineLayoutRegistry& layouts)
     -> Result<vrento::Preparation<PipelineResourceResult>, resource::ResourceError> {
     auto found = CompatibleRecipe(recipe, render_pass);
-    if (!found)
-        return Err(resource::ResourceError {
-            .kind    = resource::ResourceErrorKind::MissingDefinition,
-            .message = "pipeline recipe missing or incompatible"_Str });
+    if (! found)
+        return Err(
+            resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
+                                      .message = "pipeline recipe missing or incompatible"_Str });
     auto key = MakePipelineVariantKey(found->state, m_generation, render_pass);
     return EnsureDescription(device, found->desc, render_pass, rstd::move(key), passes, layouts);
 }
 
 auto PipelineRegistry::FindReadyRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
-                                       const RenderPassResourceDesc& signature, RenderPassRegistry& passes)
+                                       const RenderPassResourceDesc& signature,
+                                       RenderPassRegistry&           passes)
     -> Result<Option<PipelineResourceResult>, resource::ResourceError> {
-    if (!BindDevice(device))
-        return Err(resource::ResourceError { .kind = resource::ResourceErrorKind::Device,
+    if (! BindDevice(device))
+        return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Device,
                                              .message = "pipeline device mismatch"_Str });
     auto found = CompatibleRecipe(recipe, signature);
-    if (!found) return Ok(None<PipelineResourceResult>());
-    auto key = MakePipelineVariantKey(found->state, m_generation, signature);
+    if (! found) return Ok(None<PipelineResourceResult>());
+    auto key  = MakePipelineVariantKey(found->state, m_generation, signature);
     auto slot = m_entries.get_mut(key);
-    if (!slot) return Ok(None<PipelineResourceResult>());
+    if (! slot) return Ok(None<PipelineResourceResult>());
     auto pass = passes.TryEnsure(device, signature);
-    if (!pass) return Err(pass.unwrap_err());
+    if (! pass) return Err(pass.unwrap_err());
     return Ok(Some(RecordHit(**slot, key, pass.unwrap())));
 }
 
 auto PipelineRegistry::EnsureDescription(const Device& device, const PipelineResourceDesc& desc,
-                                         const RenderPassResourceDesc& render_pass_desc, PipelineVariantKey key,
-                                         RenderPassRegistry&     render_pass_cache,
-                                         PipelineLayoutRegistry& pipeline_layouts)
+                                         const RenderPassResourceDesc& render_pass_desc,
+                                         PipelineVariantKey            key,
+                                         RenderPassRegistry&           render_pass_cache,
+                                         PipelineLayoutRegistry&       pipeline_layouts)
     -> Result<vrento::Preparation<PipelineResourceResult>, resource::ResourceError> {
     if (! BindDevice(device))
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Device,
@@ -1111,9 +1106,9 @@ auto PipelineRegistry::EnsureDescription(const Device& device, const PipelineRes
             auto error = (**pending)->take_error();
             if (error) return Err(rstd::move(*error));
             if ((**pending)->status() == PipelineReadiness::Failed)
-                return Err(resource::ResourceError {
-                    .kind    = resource::ResourceErrorKind::Closed,
-                    .message = "pipeline failure already taken"_Str });
+                return Err(
+                    resource::ResourceError { .kind    = resource::ResourceErrorKind::Closed,
+                                              .message = "pipeline failure already taken"_Str });
             if (device.lost())
                 return Err(resource::ResourceError::backend(
                     { "pipeline build"_Str, BackendCause::Native(VK_ERROR_DEVICE_LOST) }));
@@ -1124,9 +1119,9 @@ auto PipelineRegistry::EnsureDescription(const Device& device, const PipelineRes
         ++m_stats.misses;
         auto pipeline_layout = pipeline_layouts.Resolve(desc.pipeline_layout);
         if (pipeline_layout.is_none())
-            return Err(resource::ResourceError {
-                .kind    = resource::ResourceErrorKind::MissingDefinition,
-                .message = "pipeline layout unavailable"_Str });
+            return Err(
+                resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingDefinition,
+                                          .message = "pipeline layout unavailable"_Str });
         if (! m_driver.handle(device)) {
             auto initialized = m_driver.initialize(device);
             if (initialized.is_err())
@@ -1146,9 +1141,8 @@ auto PipelineRegistry::EnsureDescription(const Device& device, const PipelineRes
         created = Some(rstd::move(compiled).unwrap());
     }
     if (created.is_none())
-        return Err(
-            resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingContent,
-                                      .message = "pipeline result unavailable"_Str });
+        return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingContent,
+                                             .message = "pipeline result unavailable"_Str });
     auto entry = rstd::move(created).unwrap();
     ++m_stats.creations;
     m_stats.creation_nanoseconds += entry->creation_nanoseconds;
@@ -1238,8 +1232,9 @@ void PipelineRegistry::Reset() {
     m_device     = VK_NULL_HANDLE;
 }
 
-auto PipelineRegistry::InsertRecipe(PipelineResourceDesc desc, u64 state, Arc<PipelineLayoutResourceEntry> layout,
-                                    bool retain_layout) -> resource::PipelineRecipeHandle {
+auto PipelineRegistry::InsertRecipe(PipelineResourceDesc desc, u64 state,
+                                    Arc<PipelineLayoutResourceEntry> layout, bool retain_layout)
+    -> resource::PipelineRecipeHandle {
     resource::PipelineRecipeHandle handle { m_next_recipe++, m_generation };
     auto                           weak = layout.downgrade();
     (void)m_recipes.insert(handle,

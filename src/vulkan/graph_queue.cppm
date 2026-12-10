@@ -6,7 +6,8 @@ namespace vrento::vulkan
 {
 struct QueueSubmitDelegate {
     rstd::sync::Arc<dyn<NativeQueueSubmit>> owner;
-    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
+    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const
+        -> VkResult {
         return owner->Submit(queue, info, fence);
     }
 };
@@ -16,7 +17,8 @@ namespace rstd
 template<>
 struct Impl<vrento::vulkan::NativeQueueSubmit, vrento::vulkan::QueueSubmitDelegate>
     : ImplBase<vrento::vulkan::QueueSubmitDelegate> {
-    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
+    auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const
+        -> VkResult {
         return self().Submit(queue, info, fence);
     }
 };
@@ -39,9 +41,9 @@ struct GraphQueueState {
     Vec<Box<TextureContext>> queues;
     Vec<usize>               mapping;
     struct Handoff {
-        usize               source, target;
-        PassResourceUse     use;
-        GraphBindingSlot    source_binding;
+        usize            source, target;
+        PassResourceUse  use;
+        GraphBindingSlot source_binding;
     };
     Vec<Handoff> handoffs;
     explicit GraphQueueState(PreparedGraphProgram value): program(rstd::move(value)) {}
@@ -105,7 +107,7 @@ public:
 };
 class GraphQueueProgram {
     SharedGraphQueue state_;
-    bool used_ {};
+    bool             used_ {};
     explicit GraphQueueProgram(SharedGraphQueue state): state_(rstd::move(state)) {}
 
 public:
@@ -159,8 +161,8 @@ public:
         }
         struct RangeOwner {
             GraphBindingSlot binding;
-            GraphRange range;
-            usize      batch;
+            GraphRange       range;
+            usize            batch;
         };
         Vec<RangeOwner> owners;
         const auto&     schedule = state.program.schedule();
@@ -246,8 +248,8 @@ public:
             fail(GraphExecutionError { GraphExecutionStage::Record });
             return result;
         }
-        used_ = true;
-        auto state = state_->lock().unwrap();
+        used_                = true;
+        auto        state    = state_->lock().unwrap();
         const auto& schedule = state->program.schedule();
         for (usize index {}; index < schedule.batches.len(); ++index) {
             auto& queue = state->queues[state->mapping[index]];

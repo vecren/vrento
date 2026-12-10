@@ -14,12 +14,12 @@ export namespace vrento::vulkan
 {
 
 struct GraphicsScopeResources {
-    DeviceSession                       session;
-    GraphicsScopeInfo                   info;
+    DeviceSession                           session;
+    GraphicsScopeInfo                       info;
     rstd::array<texture::TextureViewRef, 3> views;
-    rstd::sync::Arc<vvk::RenderPass>     pass;
-    rstd::sync::Arc<vvk::Framebuffer>    framebuffer;
-    auto Info() const -> GraphicsScopeInfo { return info; }
+    rstd::sync::Arc<vvk::RenderPass>        pass;
+    rstd::sync::Arc<vvk::Framebuffer>       framebuffer;
+    auto                                    Info() const -> GraphicsScopeInfo { return info; }
 };
 class GraphicsScopeCache {
     struct State {
@@ -30,15 +30,17 @@ class GraphicsScopeCache {
         unsigned                   prepares_since_collect {};
     };
     rstd::sync::Mutex<State> state_;
-    auto prepare(const GraphPrepareContext&, const detail::GraphicsScopePlan&,
-                 GraphicsScopeRegistry::Lookup) const
+    auto                     prepare(const GraphPrepareContext&, const detail::GraphicsScopePlan&,
+                                     GraphicsScopeRegistry::Lookup) const
         -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
                   GraphExecutionError>;
     static void prune(State& state, GraphicsProbe* probe, GraphicsWork work) {
-        auto span = GraphicsProbe::span(probe, work);
+        auto span                    = GraphicsProbe::span(probe, work);
         state.prepares_since_collect = 0;
-        if (state.session && state.session->lost()) state.registry.Reset(probe);
-        else state.registry.PruneExpired(probe);
+        if (state.session && state.session->lost())
+            state.registry.Reset(probe);
+        else
+            state.registry.PruneExpired(probe);
     }
 
 public:
@@ -48,8 +50,8 @@ public:
     auto operator=(GraphicsScopeCache&& other) -> GraphicsScopeCache& {
         if (this != &other) {
             auto replacement = State(rstd::move(*other.state_.lock().unwrap()));
-            auto state = state_.lock().unwrap();
-            *state = rstd::move(replacement);
+            auto state       = state_.lock().unwrap();
+            *state           = rstd::move(replacement);
         }
         return *this;
     }
@@ -57,7 +59,7 @@ public:
         -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<PreparedGraphicsScope>>>,
                   GraphExecutionError>;
     void collect() const {
-        auto state = state_.lock().unwrap();
+        auto  state = state_.lock().unwrap();
         auto* probe = state->probe ? &**state->probe : nullptr;
         if (probe) probe->begin_work();
         prune(*state, probe, GraphicsWork::Collect);
@@ -104,15 +106,16 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
     rstd::array<texture::TextureViewRef, 3> views;
     for (usize index {}; index < usize(plan.count); ++index) {
         const auto& declared = plan.attachments[index];
-        auto binding = context.bindings.resolve(declared.binding);
+        auto        binding  = context.bindings.resolve(declared.binding);
         if (! binding)
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
         auto view = (*binding)->Texture();
-        if (! view || ! view->valid() || view->texture().identity().device != context.session.epoch())
+        if (! view || ! view->valid() ||
+            view->texture().identity().device != context.session.epoch())
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
         views[index] = view.unwrap();
     }
-    auto state = state_.lock().unwrap();
+    auto           state = state_.lock().unwrap();
     GraphicsProbe* probe {};
     if (GraphicsProbe::enabled()) {
         if (state->probe.is_none()) state->probe = Some(Box<GraphicsProbe>::make());
@@ -127,24 +130,27 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
         return Err(GraphExecutionError { GraphExecutionStage::Device });
     if (context.session.lost()) {
         prune(*state, probe, GraphicsWork::Prune);
-        return Err(GraphExecutionError { GraphExecutionStage::Device, {}, {},
+        return Err(GraphExecutionError { GraphExecutionStage::Device,
+                                         {},
+                                         {},
                                          GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST) });
     }
     if (++state->prepares_since_collect == 64) prune(*state, probe, GraphicsWork::Prune);
-    auto attachments = GraphicsProbe::span(probe, GraphicsWork::Attachments);
+    auto              attachments = GraphicsProbe::span(probe, GraphicsWork::Attachments);
     GraphicsScopeInfo info {
         .signature   = plan.signature,
         .clear       = plan.clear,
         .clear_count = plan.count,
     };
-    rstd::array<VkImageView, 3>             native_views {};
-    Option<VkSampleCountFlagBits>         samples;
+    rstd::array<VkImageView, 3>   native_views {};
+    Option<VkSampleCountFlagBits> samples;
     for (usize index {}; index < usize(plan.count); ++index) {
         const auto& declared = plan.attachments[index];
         const bool  depth    = declared.role == detail::ScopeAttachmentRole::Depth;
         const bool  resolve  = declared.role == detail::ScopeAttachmentRole::Resolve;
-        auto& view = views[index];
-        const auto usage = depth ? texture::Usage::DepthAttachment : texture::Usage::ColorAttachment;
+        auto&       view     = views[index];
+        const auto  usage =
+            depth ? texture::Usage::DepthAttachment : texture::Usage::ColorAttachment;
         if (depth != texture::is_depth_stencil(view.description().range.aspect) ||
             ! texture::has(view.texture().description().usage, usage))
             return Err(
@@ -155,9 +161,11 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
             if (! state->view_device) {
                 auto created = TextureContext::create(context.session);
                 if (created.is_err())
-                    return Err(GraphExecutionError { GraphExecutionStage::Prepare, {},
-                                                     declared.resource,
-                                                     GraphExecutionCause::Texture(created.unwrap_err()) });
+                    return Err(
+                        GraphExecutionError { GraphExecutionStage::Prepare,
+                                              {},
+                                              declared.resource,
+                                              GraphExecutionCause::Texture(created.unwrap_err()) });
                 state->view_device = Some(rstd::move(created).unwrap());
             }
             auto selected            = view.description();
@@ -165,9 +173,11 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
             selected.range.mip_count = selected.range.layer_count = 1;
             auto sliced = state->view_device->CreateView(view.texture(), selected);
             if (sliced.is_err())
-                return Err(GraphExecutionError { GraphExecutionStage::Prepare, {},
-                                                 declared.resource,
-                                                 GraphExecutionCause::Texture(sliced.unwrap_err()) });
+                return Err(
+                    GraphExecutionError { GraphExecutionStage::Prepare,
+                                          {},
+                                          declared.resource,
+                                          GraphExecutionCause::Texture(sliced.unwrap_err()) });
             view = rstd::move(sliced).unwrap();
         }
         auto native = checked_native_view(view);
@@ -181,14 +191,14 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
         if (! info.extent.width) info.extent = extent;
         if (info.extent.width != extent.width || info.extent.height != extent.height ||
             (! resolve && samples.is_some() && *samples != material.samples) ||
-            (resolve && (material.samples != VK_SAMPLE_COUNT_1_BIT || samples.is_none() ||
-                         *samples == VK_SAMPLE_COUNT_1_BIT ||
-                         material.format != info.signature.color_format)))
+            (resolve &&
+             (material.samples != VK_SAMPLE_COUNT_1_BIT || samples.is_none() ||
+              *samples == VK_SAMPLE_COUNT_1_BIT || material.format != info.signature.color_format)))
             return Err(GraphExecutionError { GraphExecutionStage::Binding, {}, declared.resource });
         if (! resolve) samples = Some(VkSampleCountFlagBits(material.samples));
         if (depth) {
             info.signature.depth_format = material.format;
-            const auto aspects = texture_aspects(material.attachment_aspect);
+            const auto aspects          = texture_aspects(material.attachment_aspect);
             if (! (aspects & VK_IMAGE_ASPECT_DEPTH_BIT)) {
                 info.signature.depth_load_op  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
                 info.signature.depth_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -213,30 +223,38 @@ auto GraphicsScopeCache::prepare(const GraphPrepareContext&       context,
     (void)attachments.finish();
     auto count = usize(info.clear_count);
     GraphicsProbe::record(probe, GraphicsEvent::AttachmentsResolved, count);
-    auto target =
-        state->registry.TryEnsure(context.session.device(),
-                            info.signature,
-                            info.extent,
-                            slice<texture::TextureViewRef>::from_raw_parts(views.data(), count),
-                            slice<VkImageView>::from_raw_parts(native_views.data(), count),
-                            probe,
-                            lookup);
+    auto target = state->registry.TryEnsure(
+        context.session.device(),
+        info.signature,
+        info.extent,
+        slice<texture::TextureViewRef>::from_raw_parts(views.data(), count),
+        slice<VkImageView>::from_raw_parts(native_views.data(), count),
+        probe,
+        lookup);
     if (target.is_err()) {
         if (context.session.lost()) {
             prune(*state, probe, GraphicsWork::Prune);
-            return Err(GraphExecutionError { GraphExecutionStage::Prepare, {}, {},
+            return Err(GraphExecutionError { GraphExecutionStage::Prepare,
+                                             {},
+                                             {},
                                              GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST) });
         }
-        return Err(GraphExecutionError { GraphExecutionStage::Prepare, {}, {},
-                                         GraphExecutionCause::Resource(rstd::move(target).unwrap_err()) });
+        return Err(
+            GraphExecutionError { GraphExecutionStage::Prepare,
+                                  {},
+                                  {},
+                                  GraphExecutionCause::Resource(rstd::move(target).unwrap_err()) });
     }
-    auto result = GraphicsProbe::span(probe, GraphicsWork::ScopeResult);
+    auto result      = GraphicsProbe::span(probe, GraphicsWork::ScopeResult);
     auto resources   = rstd::move(target).unwrap();
-    info.render_pass  = **resources.render_pass;
-    info.framebuffer  = **resources.framebuffer;
-    auto prepared = rstd::sync::Arc<dyn<PreparedGraphicsScope>>::make(GraphicsScopeResources {
-        context.session, info, rstd::move(views), rstd::move(resources.render_pass),
-        rstd::move(resources.framebuffer) });
+    info.render_pass = **resources.render_pass;
+    info.framebuffer = **resources.framebuffer;
+    auto prepared    = rstd::sync::Arc<dyn<PreparedGraphicsScope>>::make(
+        GraphicsScopeResources { context.session,
+                                 info,
+                                 rstd::move(views),
+                                 rstd::move(resources.render_pass),
+                                 rstd::move(resources.framebuffer) });
     GraphicsProbe::record(probe, GraphicsEvent::ScopeReady);
     return Ok(rstd::move(prepared));
 }

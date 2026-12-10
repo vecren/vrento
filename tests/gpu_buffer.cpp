@@ -185,13 +185,13 @@ auto BufferBackend::Prepare(const rg::PassExecutionInfo& pass, const GraphPrepar
 }
 void compute_output(DeviceSession session, QueueParameters compute, QueueParameters transfer,
                     bool direct = false) {
-    auto queue     = TextureContext::create(session).unwrap();
-    auto assets    = rstd::sync::Arc<ComputeAssets>::make(session);
+    auto queue                        = TextureContext::create(session).unwrap();
+    auto assets                       = rstd::sync::Arc<ComputeAssets>::make(session);
     assets.get_mut().unwrap()->direct = direct;
     tex::TextureDesc desc;
     desc.extent = { 4, 4 };
     desc.usage  = tex::Usage::ColorAttachment | tex::Usage::Sampled | tex::Usage::TransferSource;
-    auto          output = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
+    auto output = queue.CreateView(queue.CreateTexture(desc).unwrap(), {}).unwrap();
     vrento_test::BindingSources bindings;
     bindings.add({ 1, 1 },
                  rstd::sync::Arc<dyn<GraphBinding>>::make(GraphGpuBufferBinding(assets->first)));

@@ -302,7 +302,8 @@ void PreparedResourceTable::ForgetDescriptorTextures(resource::DescriptorBinding
 }
 
 auto PreparedResourceTable::TrackDescriptorTextures(resource::DescriptorBindingHandle handle,
-                                                    slice<DescriptorTextureBinding>   sources) -> bool {
+                                                    slice<DescriptorTextureBinding>   sources)
+    -> bool {
     auto descriptor = Resolve(handle);
     if (! descriptor || (*descriptor)->images().len() != sources.len()) return false;
     for (const auto& image : (*descriptor)->images()) {
@@ -332,8 +333,8 @@ auto PreparedResourceTable::TrackDescriptorTextures(resource::DescriptorBindingH
     return true;
 }
 
-auto PreparedResourceTable::AffectedTextureDescriptors(slice<resource::TextureUseHandle> textures) const
-    -> Vec<resource::DescriptorBindingHandle> {
+auto PreparedResourceTable::AffectedTextureDescriptors(
+    slice<resource::TextureUseHandle> textures) const -> Vec<resource::DescriptorBindingHandle> {
     Vec<resource::DescriptorBindingHandle>           result;
     HashMap<resource::DescriptorBindingHandle, bool> seen;
     for (auto texture : textures)
@@ -343,7 +344,8 @@ auto PreparedResourceTable::AffectedTextureDescriptors(slice<resource::TextureUs
     return result;
 }
 
-auto PreparedResourceTable::TextureUses(texture::TextureViewRef view) const -> Vec<resource::TextureUseHandle> {
+auto PreparedResourceTable::TextureUses(texture::TextureViewRef view) const
+    -> Vec<resource::TextureUseHandle> {
     Vec<resource::TextureUseHandle> result;
     for (const auto& [use, prepared] : m_textures.iter())
         for (const auto& slot : prepared->physical->Slots())
@@ -408,9 +410,8 @@ auto PreparedResourceTable::Leases() const -> PreparedResourceLeases {
         });
     }
 
-    auto render_pass_leases =
-        Vec<PreparedRenderPassLease>::with_capacity(m_render_passes.len());
-    auto render_passes = m_render_passes.values();
+    auto render_pass_leases = Vec<PreparedRenderPassLease>::with_capacity(m_render_passes.len());
+    auto render_passes      = m_render_passes.values();
     for (auto render_pass = render_passes.next(); render_pass.is_some();
          render_pass      = render_passes.next()) {
         render_pass_leases.push(PreparedRenderPassLease {
@@ -419,9 +420,8 @@ auto PreparedResourceTable::Leases() const -> PreparedResourceLeases {
         });
     }
 
-    auto framebuffer_leases =
-        Vec<PreparedFramebufferLease>::with_capacity(m_framebuffers.len());
-    auto framebuffers = m_framebuffers.values();
+    auto framebuffer_leases = Vec<PreparedFramebufferLease>::with_capacity(m_framebuffers.len());
+    auto framebuffers       = m_framebuffers.values();
     for (auto framebuffer = framebuffers.next(); framebuffer.is_some();
          framebuffer      = framebuffers.next()) {
         framebuffer_leases.push(PreparedFramebufferLease {
@@ -567,9 +567,10 @@ void PreparedResourceTable::ClearPreparedState() {
     m_externals.clear();
 }
 
-auto ResourcePrepareService::Begin(const resource::ResourcePlan& plan, ResourceContentProviders providers,
-                                   resource::ResourcePlanSections sections,
-                                   Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
+auto ResourcePrepareService::Begin(
+    const resource::ResourcePlan& plan, ResourceContentProviders providers,
+    resource::ResourcePlanSections                         sections,
+    Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
     -> Result<ResourcePrepareSession, resource::ResourceError> {
     ResourcePrepareSession   session(plan, sections);
     auto                     texture_provider = rstd::move(providers.texture);
@@ -583,18 +584,17 @@ auto ResourcePrepareService::Begin(const resource::ResourcePlan& plan, ResourceC
         if (prepared.is_err()) return Err(rstd::move(prepared).unwrap_err_unchecked());
     }
     ResourcePlanPrepareVisitor visitor(*this, session.m_table, rstd::move(remaining));
-    auto object  = rstd::dyn<resource::ResourcePlanVisitor>::from_ref(visitor);
-    auto visited = resource::VisitResourcePlan(
-        plan,
-        object,
-        sections & (resource::ResourcePlanBuffers | resource::ResourcePlanShaders));
+    auto                       object = rstd::dyn<resource::ResourcePlanVisitor>::from_ref(visitor);
+    auto                       visited = resource::VisitResourcePlan(
+        plan, object, sections & (resource::ResourcePlanBuffers | resource::ResourcePlanShaders));
     if (visited.is_err()) return Err(rstd::move(visited).unwrap_err_unchecked());
     return Ok(rstd::move(session));
 }
 
-auto ResourcePrepareService::Prepare(const resource::ResourcePlan& plan, ResourceContentProviders providers,
-                                     resource::ResourcePlanSections sections,
-                                     Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
+auto ResourcePrepareService::Prepare(
+    const resource::ResourcePlan& plan, ResourceContentProviders providers,
+    resource::ResourcePlanSections                         sections,
+    Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
     -> Result<PreparedResourceTable, resource::ResourceError> {
     auto started = Begin(plan, rstd::move(providers), sections, texture_observer);
     if (started.is_err()) return Err(rstd::move(started).unwrap_err_unchecked());
@@ -607,8 +607,9 @@ auto ResourcePrepareService::Prepare(const resource::ResourcePlan& plan, Resourc
     return Ok(rstd::move(session).TakeTable());
 }
 
-auto ResourcePrepareService::PrepareBuffer(const resource::BufferPlanEntry& entry, PreparedResourceTable& table,
-                                           Option<mut_ref<dyn<resource::BufferContentProvider>>> content)
+auto ResourcePrepareService::PrepareBuffer(
+    const resource::BufferPlanEntry& entry, PreparedResourceTable& table,
+    Option<mut_ref<dyn<resource::BufferContentProvider>>> content)
     -> Result<empty, resource::ResourceError> {
     if (! entry.definition.valid())
         return Err(
@@ -632,8 +633,9 @@ auto ResourcePrepareService::PrepareBuffer(const resource::BufferPlanEntry& entr
     return Ok(empty {});
 }
 
-auto ResourcePrepareService::PrepareShader(const resource::ShaderPlanEntry& entry, PreparedResourceTable& table,
-                                           Option<mut_ref<dyn<resource::ShaderArtifactProvider>>> provider)
+auto ResourcePrepareService::PrepareShader(
+    const resource::ShaderPlanEntry& entry, PreparedResourceTable& table,
+    Option<mut_ref<dyn<resource::ShaderArtifactProvider>>> provider)
     -> Result<empty, resource::ResourceError> {
     auto prepared = m_shaders.Prepare(entry.request.clone(), entry.artifact.clone(), provider);
     if (prepared.is_err()) {
@@ -656,18 +658,18 @@ auto ResourcePrepareService::PrepareShader(const resource::ShaderPlanEntry& entr
 
 auto ResourcePrepareService::TextureFailure(resource::ResourceError             error,
                                             const resource::TextureResourceRef& definition,
-                                            resource::TextureUseHandle          use) -> resource::ResourceError {
+                                            resource::TextureUseHandle          use)
+    -> resource::ResourceError {
     if (definition.valid())
-        error.textures.push({ definition.id(),
-                              definition.revision(),
-                              use,
-                              definition.definition().name.clone() });
+        error.textures.push(
+            { definition.id(), definition.revision(), use, definition.definition().name.clone() });
     return error;
 }
 
-auto ResourcePrepareService::BeginTextures(slice<resource::TexturePlanEntry> entries, ResourcePrepareSession& session,
-                                           Option<mut_ref<dyn<resource::TextureContentProvider>>> content,
-                                           Option<mut_ref<dyn<resource::TexturePrepareObserver>>> observer)
+auto ResourcePrepareService::BeginTextures(
+    slice<resource::TexturePlanEntry> entries, ResourcePrepareSession& session,
+    Option<mut_ref<dyn<resource::TextureContentProvider>>> content,
+    Option<mut_ref<dyn<resource::TexturePrepareObserver>>> observer)
     -> Result<empty, resource::ResourceError> {
     auto pending_index = HashMap<resource::ImportedTextureContentIdentity, usize>::make();
     TexturePrepareTrace plan_trace(observer, TexturePrepareTrace::Kind::Plan);
@@ -676,13 +678,12 @@ auto ResourcePrepareService::BeginTextures(slice<resource::TexturePlanEntry> ent
         const auto& entry            = entries[entry_index];
         auto        imported_content = None<resource::ImportedTextureContentIdentity>();
         if (! entry.definition.valid())
-            return Err(resource::ResourceError {
-                .kind = resource::ResourceErrorKind::MissingDefinition });
+            return Err(
+                resource::ResourceError { .kind = resource::ResourceErrorKind::MissingDefinition });
         auto source_request = entry.source_request();
         if (entry.request().kind == resource::TextureRequestKind::Imported) {
             if (! content)
-                return Err(
-                    resource::ResourceError { resource::ResourceErrorKind::MissingContent });
+                return Err(resource::ResourceError { resource::ResourceErrorKind::MissingContent });
             auto resolved = (*content)->ResolveTextureContent(source_request);
             if (resolved.is_err())
                 return Err(TextureFailure(
@@ -728,8 +729,8 @@ auto ResourcePrepareService::BeginTextures(slice<resource::TexturePlanEntry> ent
                 auto initialized =
                     (*m_textures_backend)->InitializeTexture((*physical)->allocation.clone());
                 if (initialized.is_err())
-                    return Err(TextureFailure(
-                        initialized.unwrap_err(), entry.definition, entry.handle));
+                    return Err(
+                        TextureFailure(initialized.unwrap_err(), entry.definition, entry.handle));
                 if (initialized->upload)
                     (void)m_textures.Publish(
                         handle, initialized->allocation.clone(), initialized->upload);
@@ -826,7 +827,7 @@ auto ResourcePrepareService::BeginTextures(slice<resource::TexturePlanEntry> ent
         });
     }
     session.m_pool = Some(rstd::move(pool).unwrap_unchecked());
-    auto tasks = rstd::thread::BlockingTaskSet<ResourcePrepareSession::DecodedContent>::make(
+    auto tasks     = rstd::thread::BlockingTaskSet<ResourcePrepareSession::DecodedContent>::make(
         session.m_pool->handle(), worker_count);
     if (tasks.is_err()) {
         return Err(resource::ResourceError {
@@ -838,8 +839,9 @@ auto ResourcePrepareService::BeginTextures(slice<resource::TexturePlanEntry> ent
     return SubmitAvailable(session);
 }
 
-auto ResourcePrepareService::Continue(ResourcePrepareSession&                                session,
-                                      Option<mut_ref<dyn<resource::TexturePrepareObserver>>> observer)
+auto ResourcePrepareService::Continue(
+    ResourcePrepareSession&                                session,
+    Option<mut_ref<dyn<resource::TexturePrepareObserver>>> observer)
     -> Result<ResourcePrepareProgress, resource::ResourceError> {
     if (session.m_completed == session.m_pending.len()) {
         FinishTasks(session);
@@ -884,9 +886,9 @@ auto ResourcePrepareService::Continue(ResourcePrepareSession&                   
         {
             TexturePrepareTrace upload_trace(observer, TexturePrepareTrace::Kind::Upload);
             auto                image = rstd::move(item.image).unwrap_unchecked();
-            auto playback = session.m_pending[item.index].playback.is_some()
-                                ? Some(session.m_pending[item.index].playback->clone())
-                                : None<Arc<rstd::dyn<VideoPlayback>>>();
+            auto playback             = session.m_pending[item.index].playback.is_some()
+                                            ? Some(session.m_pending[item.index].playback->clone())
+                                            : None<Arc<rstd::dyn<VideoPlayback>>>();
             auto created = (*m_textures_backend)
                                ->CreateImportedTexture(rstd::move(image), rstd::move(playback));
             if (created.is_err()) return failure(rstd::move(created).unwrap_err_unchecked());
@@ -989,9 +991,12 @@ auto ResourcePrepareService::AllocateTransparentTexture(const resource::TextureR
     return (*m_textures_backend)->AllocateTexture(*request.definition, true);
 }
 
-auto ResourcePrepareService::PublishPrepared(resource::TextureUseHandle use, resource::TextureHandle handle,
-                                             resource::TextureResourceRef definition, Arc<TextureAllocation> allocation,
-                                             Option<vulkan::ImageUploadTicket> upload, PreparedResourceTable& table)
+auto ResourcePrepareService::PublishPrepared(resource::TextureUseHandle        use,
+                                             resource::TextureHandle           handle,
+                                             resource::TextureResourceRef      definition,
+                                             Arc<TextureAllocation>            allocation,
+                                             Option<vulkan::ImageUploadTicket> upload,
+                                             PreparedResourceTable&            table)
     -> Result<empty, resource::ResourceError> {
     auto physical = m_textures.ResolveCurrent(handle);
     if (physical.is_none()) {
@@ -1016,15 +1021,16 @@ auto ResourcePrepareService::PublishPrepared(resource::TextureUseHandle use, res
     }
     if (physical.is_none()) {
         return Err(resource::ResourceError {
-            .kind    = resource::ResourceErrorKind::BackendFailure,
-            .message = rstd::format("resolve texture {} failed",
-                                    definition.definition().name.as_str()),
+            .kind = resource::ResourceErrorKind::BackendFailure,
+            .message =
+                rstd::format("resolve texture {} failed", definition.definition().name.as_str()),
         });
     }
     return InsertPrepared(use, handle, rstd::move(definition), **physical, table);
 }
 
-auto ResourcePrepareService::InsertPrepared(resource::TextureUseHandle use, resource::TextureHandle handle,
+auto ResourcePrepareService::InsertPrepared(resource::TextureUseHandle       use,
+                                            resource::TextureHandle          handle,
                                             resource::TextureResourceRef     definition,
                                             const resource::TexturePhysical& physical,
                                             PreparedResourceTable&           table)
@@ -1037,10 +1043,11 @@ auto ResourcePrepareService::InsertPrepared(resource::TextureUseHandle use, reso
                           table);
 }
 
-auto ResourcePrepareService::InsertPrepared(resource::TextureUseHandle use, resource::TextureHandle handle,
+auto ResourcePrepareService::InsertPrepared(resource::TextureUseHandle   use,
+                                            resource::TextureHandle      handle,
                                             resource::TextureResourceRef definition,
-                                            Arc<TextureAllocation> allocation, u64 physical_generation,
-                                            PreparedResourceTable& table)
+                                            Arc<TextureAllocation>       allocation,
+                                            u64 physical_generation, PreparedResourceTable& table)
     -> Result<empty, resource::ResourceError> {
     auto image      = allocation->View();
     auto completion = allocation->Completion();

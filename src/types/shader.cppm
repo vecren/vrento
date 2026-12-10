@@ -17,14 +17,14 @@ class ShaderCode {
 
     using Words = Vec<rstd::uint32_t, ref<dyn<rstd::alloc::Allocator>>>;
     Option<Arc<Words>> words_;
-    u64 content_hash_ {};
+    u64                content_hash_ {};
 
-    template <class Allocator>
+    template<class Allocator>
     static auto OwnWords(Vec<rstd::uint32_t, Allocator> words) -> ShaderCode {
         ShaderCode result;
-        if (!words.is_empty()) {
+        if (! words.is_empty()) {
             result.content_hash_ = HashWords(words.as_slice());
-            result.words_ = Some(rstd::move(words).into_arc());
+            result.words_        = Some(rstd::move(words).into_arc());
         }
         return result;
     }
@@ -38,9 +38,10 @@ public:
     static auto from(slice<rstd::uint32_t> words) -> ShaderCode {
         return from(Vec<rstd::uint32_t>::from(words));
     }
-    static auto from_in(slice<rstd::uint32_t> words, rstd::alloc::SharedAllocator allocator) -> ShaderCode {
-        auto owned = Vec<rstd::uint32_t, rstd::alloc::SharedAllocator>::with_capacity_in(words.len(),
-                                                                                       rstd::move(allocator));
+    static auto from_in(slice<rstd::uint32_t> words, rstd::alloc::SharedAllocator allocator)
+        -> ShaderCode {
+        auto owned = Vec<rstd::uint32_t, rstd::alloc::SharedAllocator>::with_capacity_in(
+            words.len(), rstd::move(allocator));
         owned.extend_from_slice(words);
         return OwnWords(rstd::move(owned));
     }

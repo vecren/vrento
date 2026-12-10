@@ -7,9 +7,8 @@ using rstd::sync::Arc;
 export namespace vrento
 {
 
-// Node exposes NodeState() for mutable and const access; Matrix supplies Identity() and parent * local
-// composition. Relationships and matrix updates are confined to the owning
-// scene thread.
+// Node exposes NodeState() for mutable and const access; Matrix supplies Identity() and parent *
+// local composition. Relationships and matrix updates are confined to the owning scene thread.
 template<typename Node, typename Matrix>
 class NodeState {
 public:
@@ -80,17 +79,19 @@ public:
     bool RemoveChild(const Node& child) {
         if (ChildIndex(child).is_none()) return false;
         const auto& state = child.NodeState();
-        state.m_owner = nullptr;
+        state.m_owner     = nullptr;
         if (state.m_parent == m_self) state.set_transform_parent(nullptr);
         const auto* pointer = rstd::addressof(child);
-        m_children.retain([pointer](const Arc<Node>& item) { return &*item != pointer; });
+        m_children.retain([pointer](const Arc<Node>& item) {
+            return &*item != pointer;
+        });
         return true;
     }
 
     void ClearChildren() {
         for (auto& child : m_children) {
             const auto& state = child->NodeState();
-            state.m_owner = nullptr;
+            state.m_owner     = nullptr;
             if (state.m_parent == m_self) state.set_transform_parent(nullptr);
         }
         m_children.clear();

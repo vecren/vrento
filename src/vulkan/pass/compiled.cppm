@@ -174,13 +174,13 @@ struct RetainedNativePass {
     }
 };
 auto prepare_native(const ExecutionCounters& counters, PassId id,
-                           const Arc<dyn<VulkanPass>>& selected, const GraphPrepareContext& context,
-                           detail::GraphProbe* probe)
+                    const Arc<dyn<VulkanPass>>& selected, const GraphPrepareContext& context,
+                    detail::GraphProbe* probe)
     -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError>;
 struct NativeFrameBackend {
-    Arc<CompiledGraph::Data>       owner;
+    Arc<CompiledGraph::Data>          owner;
     Vec<Option<Arc<dyn<VulkanPass>>>> inputs;
-    Box<dyn<GraphicsScopeBackend>> scopes;
+    Box<dyn<GraphicsScopeBackend>>    scopes;
     auto prepare_scope(const GraphicsDescription& description, const GraphPrepareContext& context)
         -> Result<vrento::vulkan::Preparation<Arc<dyn<PreparedGraphicsScope>>>,
                   GraphExecutionError>;

@@ -19,7 +19,7 @@ namespace vrento_test::texture_registry
 struct SemaphoreOwner {
     vk::DeviceSession session;
     vvk::Semaphore    semaphore;
-    rstd::sync::Once   signalled;
+    rstd::sync::Once  signalled;
     explicit SemaphoreOwner(vk::DeviceSession value): session(rstd::move(value)) {
         VkSemaphoreTypeCreateInfo type { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
         type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -65,7 +65,7 @@ struct PixelCounts {
 };
 using PixelLifetime = rstd::sync::Mutex<PixelCounts>;
 auto PixelImage(Arc<PixelLifetime> lifetime) -> Arc<vrento::Image> {
-    auto image = Arc<vrento::Image>::make();
+    auto image                              = Arc<vrento::Image>::make();
     image.get_mut().unwrap()->header.format = vrento::TextureFormat::RGBA8;
     vrento::Image::Slot slot;
     slot.width = slot.height = 2;
@@ -312,7 +312,7 @@ TEST(RegistryTextureContext, ImageIdentityReusesPreparedAllocationAndCancelledUp
     EXPECT_FALSE(source.expired());
     EXPECT_EQ(textures.Statistics().pending_bytes, u64(16));
     auto submitted_batch = Arc<registry::PreparedResourceUploads>::make(rstd::move(batch));
-    auto retained_batch = submitted_batch.downgrade();
+    auto retained_batch  = submitted_batch.downgrade();
     work.retain(rstd::move(submitted_batch));
     auto         gate = Arc<SemaphoreOwner>::make(session);
     SignalOnDrop release { gate.clone() };
@@ -562,8 +562,8 @@ TEST(RenderResourceSystem, LocalOutputExportsAndReusesSlots) {
     VkExportSemaphoreCreateInfo export_info { VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO };
     export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
     VkSemaphoreCreateInfo semaphore { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &export_info };
-    rstd_assert(session.device().handle().CreateSemaphore(semaphore, signal.get_mut().unwrap()->semaphore) ==
-                VK_SUCCESS);
+    rstd_assert(session.device().handle().CreateSemaphore(
+                    semaphore, signal.get_mut().unwrap()->semaphore) == VK_SUCCESS);
     for (unsigned frame {}; frame < 4; ++frame) {
         auto acquired = output->AsSwapchain().acquireRenderTarget();
         rstd_assert(acquired.status == vrento::FrameSurfaceAcquireStatus::Acquired);
@@ -1167,10 +1167,10 @@ TEST(TextureProducerFactory, AllocationRetainsProducerAcrossClearAndReset) {
     auto calls   = Arc<Calls>::make();
     registry::ResourceRegistries registries;
     registries.TryInitialize(session).unwrap();
-    auto& textures     = registries.Textures();
-    auto image = Arc<vrento::Image>::make();
+    auto& textures                        = registries.Textures();
+    auto  image                           = Arc<vrento::Image>::make();
     image.get_mut().unwrap()->header.kind = vrento::ImageKind::Video;
-    auto missing       = textures.CreateImportedTexture(image.clone(), None());
+    auto missing                          = textures.CreateImportedTexture(image.clone(), None());
     ASSERT_TRUE(missing.is_err());
     EXPECT_EQ(missing.unwrap_err().kind, vrento::resource::ResourceErrorKind::Unsupported);
     textures.SetProducerFactory(MakeFactory(calls)).unwrap();
@@ -1196,7 +1196,7 @@ TEST(TextureProducerFactory, DrainPreservesOwnedDiagnostic) {
     registry::RegistryTextureContext textures(vk::TextureContext::create(session).unwrap());
     textures.SetProducerFactory(MakeFactory(calls)).unwrap();
     calls->lock().unwrap()->fail_drain = true;
-    auto failed       = textures.DrainProducers(u64());
+    auto failed                        = textures.DrainProducers(u64());
     ASSERT_TRUE(failed.is_err());
     auto saved = failed.unwrap_err();
     textures.ClearProducers();

@@ -68,15 +68,15 @@ struct GraphBindingSlot {
     friend bool operator==(GraphBindingSlot, GraphBindingSlot) = default;
 };
 struct PassResourceUse {
-    ResourceId  resource;
-    GraphIndex  version {};
-    GraphAccess access { GraphAccess::Read };
-    PassUsage   usage { PassUsage::Sampled };
-    PassStages  stages { PassStages::Fragment };
-    GraphRange  range;
-    GraphSerial logical_use {};
+    ResourceId       resource;
+    GraphIndex       version {};
+    GraphAccess      access { GraphAccess::Read };
+    PassUsage        usage { PassUsage::Sampled };
+    PassStages       stages { PassStages::Fragment };
+    GraphRange       range;
+    GraphSerial      logical_use {};
     GraphBindingSlot binding;
-    friend bool operator==(const PassResourceUse&, const PassResourceUse&) = default;
+    friend bool      operator==(const PassResourceUse&, const PassResourceUse&) = default;
 };
 enum class AttachmentLoad : GraphIndex
 {
@@ -100,7 +100,7 @@ struct GraphAttachment {
     // An omitted stencil operation inherits the corresponding depth operation.
     Option<AttachmentLoad>  stencil_load;
     Option<AttachmentStore> stencil_store;
-    auto effective_stencil_load() const -> AttachmentLoad {
+    auto                    effective_stencil_load() const -> AttachmentLoad {
         return stencil_load ? *stencil_load : load;
     }
     auto effective_stencil_store() const -> AttachmentStore {
@@ -111,8 +111,8 @@ struct GraphAttachment {
         bool       available;
         GraphIndex discarded_aspects;
     };
-    auto output_contents(GraphIndex aspects) const -> OutputContents;
-    friend bool           operator==(const GraphAttachment&, const GraphAttachment&) = default;
+    auto        output_contents(GraphIndex aspects) const -> OutputContents;
+    friend bool operator==(const GraphAttachment&, const GraphAttachment&) = default;
 };
 struct GraphicsDescription {
     Option<GraphAttachment> color, depth, resolve;
@@ -210,7 +210,7 @@ inline auto check_pass_execution(const PassExecutionInfo& pass, GraphLimits limi
     return Ok(empty {});
 }
 
-auto validate_pass_execution(const PassExecutionInfo& pass,
+auto validate_pass_execution(const PassExecutionInfo&       pass,
                              slice<GraphBindingRequirement> resources, GraphLimits limits = {},
                              slice<fg::AllocationSlot> allocations = {})
     -> Result<empty, GraphError>;

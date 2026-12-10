@@ -12,22 +12,23 @@ struct SharedDescriptorBufferUse {
 };
 class PreparedGraphicsResources {
     Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources_;
-    PreparedGraphicsLayouts                      layouts_;
-    Option<resource::DescriptorBindingHandle>    shared_descriptor_;
-    Arc<GraphicsCompileResources>                compilation_;
+    PreparedGraphicsLayouts                                         layouts_;
+    Option<resource::DescriptorBindingHandle>                       shared_descriptor_;
+    Arc<GraphicsCompileResources>                                   compilation_;
 
 public:
-    PreparedGraphicsResources(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
-                              PreparedGraphicsLayouts                      layouts,
-                              Option<resource::DescriptorBindingHandle>    descriptor,
-                              Arc<GraphicsCompileResources>                compilation)
+    PreparedGraphicsResources(
+        Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
+        PreparedGraphicsLayouts layouts, Option<resource::DescriptorBindingHandle> descriptor,
+        Arc<GraphicsCompileResources> compilation)
         : resources_(rstd::move(resources)),
           layouts_(rstd::move(layouts)),
           shared_descriptor_(descriptor),
           compilation_(rstd::move(compilation)) {}
     PreparedGraphicsResources(const PreparedGraphicsResources&) = delete;
     ~PreparedGraphicsResources() {
-        if (shared_descriptor_) resources_->lock().unwrap()->RemovePreparedDescriptor(*shared_descriptor_);
+        if (shared_descriptor_)
+            resources_->lock().unwrap()->RemovePreparedDescriptor(*shared_descriptor_);
     }
     static auto prepare(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
                         slice<PassInput> descriptions, slice<SharedDescriptorBufferUse> shared,
@@ -82,18 +83,18 @@ public:
             }
             auto prepared =
                 owner->PrepareDescriptor(session.device(),
-                                             layouts.assignments.entries.first().unwrap()->layout,
-                                             *policy.shared_set,
-                                             {},
-                                             buffers.as_slice(),
-                                             resource_registry::DescriptorBindingReuse::Shared);
+                                         layouts.assignments.entries.first().unwrap()->layout,
+                                         *policy.shared_set,
+                                         {},
+                                         buffers.as_slice(),
+                                         resource_registry::DescriptorBindingReuse::Shared);
             if (prepared.is_err()) return Err(prepared.unwrap_err());
             descriptor = Some(prepared.unwrap());
         }
         PipelineLayoutAssignments assignments;
         assignments.entries = layouts.assignments.entries.clone();
-        auto compilation =
-            Arc<GraphicsCompileResources>::make(session, resources.clone(), rstd::move(assignments));
+        auto compilation    = Arc<GraphicsCompileResources>::make(
+            session, resources.clone(), rstd::move(assignments));
         return Ok(Arc<PreparedGraphicsResources>::make(
             rstd::move(resources), rstd::move(layouts), descriptor, rstd::move(compilation)));
     }

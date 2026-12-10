@@ -237,7 +237,7 @@ auto SurfaceScopeBackend::Prepare(const GraphicsDescription& description,
     auto pass = context.session.graphics_resources().passes.Ensure(context.session.device(),
                                                                    info.signature);
     if (! pass) return Err(GraphExecutionError { GraphExecutionStage::Prepare });
-    vvk::Framebuffer framebuffer;
+    vvk::Framebuffer        framebuffer;
     VkFramebufferCreateInfo create { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     create.renderPass      = **pass->render_pass;
     create.attachmentCount = 1;
@@ -253,12 +253,12 @@ auto SurfaceScopeBackend::Prepare(const GraphicsDescription& description,
                                          vrento::vulkan::GraphExecutionCause::Native(result) });
     info.render_pass = create.renderPass;
     info.framebuffer = *framebuffer;
-    return Ok(
-        Arc<dyn<PreparedGraphicsScope>>::make(SurfaceScopeResources { context.session,
-                                                                      info,
-                                                                      pass->render_pass.clone(),
-                                                                      Arc<vvk::Framebuffer>::make(rstd::move(framebuffer)),
-                                                                      owner_.clone() }));
+    return Ok(Arc<dyn<PreparedGraphicsScope>>::make(
+        SurfaceScopeResources { context.session,
+                                info,
+                                pass->render_pass.clone(),
+                                Arc<vvk::Framebuffer>::make(rstd::move(framebuffer)),
+                                owner_.clone() }));
 }
 } // namespace vrento::vulkan
 

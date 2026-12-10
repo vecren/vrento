@@ -29,7 +29,7 @@ struct TextureMipsDesc {
     GraphIndex       mip_levels {}, layers { 1 };
     LogicalQueue     queue { 1, QueueClass::Transfer };
     auto             validate() const -> Result<empty, GraphError>;
-    auto vulkan_io() const -> VulkanPassIO;
+    auto             vulkan_io() const -> VulkanPassIO;
 };
 struct TextureTransferFactory {
     using Pass = TextureTransferPass;
@@ -47,36 +47,32 @@ struct TextureTransferFactory {
 
 private:
     static auto CompileDeclared(const PassExecutionInfo& declaration)
-        -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<VulkanPass>>>, GraphExecutionError>;
+        -> Result<vrento::vulkan::Preparation<rstd::sync::Arc<dyn<VulkanPass>>>,
+                  GraphExecutionError>;
 };
 struct DeclaredTexturePass {
     PassInput           description;
     fg::ResourceVersion output;
 };
+auto declare_texture_copy_output(fg::FrameGraphBuilder& builder, PassId id, pass::ContentRef source,
+                                 pass::ContentRef output, GraphRange from = {}, GraphRange to = {},
+                                 GraphSerial revision = 1) -> Result<PassInput, GraphError>;
 auto declare_texture_copy_output(fg::FrameGraphBuilder& builder, PassId id,
-                                        pass::ContentRef source, pass::ContentRef output,
-                                        GraphRange from = {}, GraphRange to = {},
-                                        GraphSerial revision = 1) -> Result<PassInput, GraphError>;
-auto declare_texture_copy_output(fg::FrameGraphBuilder& builder, PassId id,
-                                        fg::ResourceVersion source, fg::ResourceVersion output,
-                                        GraphRange from = {}, GraphRange to = {},
-                                        GraphSerial revision = 1) -> Result<PassInput, GraphError>;
-auto declare_texture_copy(fg::FrameGraphBuilder& builder, PassId id, pass::ContentRef source,
-                                 pass::ContentRef target, GraphRange from = {}, GraphRange to = {},
-                                 GraphSerial revision = 1)
-    -> Result<DeclaredContentPass, GraphError>;
-auto declare_texture_copy(fg::FrameGraphBuilder& builder, PassId id,
-                                 fg::ResourceVersion source, fg::ResourceVersion target,
+                                 fg::ResourceVersion source, fg::ResourceVersion output,
                                  GraphRange from = {}, GraphRange to = {}, GraphSerial revision = 1)
-    -> Result<DeclaredTexturePass, GraphError>;
+    -> Result<PassInput, GraphError>;
+auto declare_texture_copy(fg::FrameGraphBuilder& builder, PassId id, pass::ContentRef source,
+                          pass::ContentRef target, GraphRange from = {}, GraphRange to = {},
+                          GraphSerial revision = 1) -> Result<DeclaredContentPass, GraphError>;
+auto declare_texture_copy(fg::FrameGraphBuilder& builder, PassId id, fg::ResourceVersion source,
+                          fg::ResourceVersion target, GraphRange from = {}, GraphRange to = {},
+                          GraphSerial revision = 1) -> Result<DeclaredTexturePass, GraphError>;
 auto declare_texture_mips(fg::FrameGraphBuilder& builder, PassId id, pass::ContentRef source,
-                                 GraphIndex mips, GraphIndex layers = 1, GraphSerial revision = 1)
+                          GraphIndex mips, GraphIndex layers = 1, GraphSerial revision = 1)
     -> Result<DeclaredContentPass, GraphError>;
-auto declare_texture_mips(fg::FrameGraphBuilder& builder, PassId id,
-                                 fg::ResourceVersion source, GraphIndex mips, GraphIndex layers = 1,
-                                 GraphSerial revision = 1)
+auto declare_texture_mips(fg::FrameGraphBuilder& builder, PassId id, fg::ResourceVersion source,
+                          GraphIndex mips, GraphIndex layers = 1, GraphSerial revision = 1)
     -> Result<DeclaredTexturePass, GraphError>;
 auto register_texture_factories(Renderer& renderer) -> Result<empty, GraphExecutionError>;
-auto register_texture_passes(VulkanPassBackends& backends)
-    -> Result<empty, GraphExecutionError>;
+auto register_texture_passes(VulkanPassBackends& backends) -> Result<empty, GraphExecutionError>;
 } // namespace vrento::vulkan

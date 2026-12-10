@@ -23,7 +23,7 @@ struct BufferPhysical {
     u64                      generation { 1 };
     u64                      definition_generation { 1 };
     struct ContentState {
-        u64 source_generation {}, source_identity {}, submitted_generation {};
+        u64                  source_generation {}, source_identity {}, submitted_generation {};
         resource::ReadyToken ready;
     };
 

@@ -34,8 +34,8 @@ struct GraphicsAttachment {
     GraphIndex               stencil {};
     Option<AttachmentLoad>   stencil_load;
     Option<AttachmentStore>  stencil_store;
-    Option<texture::Aspect>   aspect;
-    auto depth_aspects() const -> GraphIndex {
+    Option<texture::Aspect>  aspect;
+    auto                     depth_aspects() const -> GraphIndex {
         if (aspect) return texture::aspect_mask(*aspect);
         const auto resource = target.texture();
         if (resource && resource->definition().definition)
@@ -43,14 +43,14 @@ struct GraphicsAttachment {
                 texture::format_aspect(resource->definition().definition->format));
         return texture::aspect_mask(texture::Aspect::Depth);
     }
-    auto                     clone() const -> GraphicsAttachment {
-        return { target.clone(), previous.clone(), load, store, clear,
-                 stencil, stencil_load, stencil_store, aspect };
+    auto clone() const -> GraphicsAttachment {
+        return { target.clone(), previous.clone(), load,          store, clear,
+                 stencil,        stencil_load,     stencil_store, aspect };
     }
     auto execution() const -> GraphAttachment {
         auto version = target.version();
         return { version.resource, version.version, load, store, clear, stencil, {},
-                 stencil_load, stencil_store };
+                 stencil_load,     stencil_store };
     }
 };
 struct GraphicsAttachments {
@@ -86,18 +86,16 @@ struct GraphicsPassResources {
         return { textures.clone(), buffers.clone(), attachments.clone() };
     }
 };
-auto graphics_buffer_read(const fg::FrameGraphBuilder& graph,
-                                 const pass::GraphResources&  resources,
-                                 resource::BufferUseHandle    use)
-    -> Result<GraphicsBufferRead, GraphError>;
+auto graphics_buffer_read(const fg::FrameGraphBuilder& graph, const pass::GraphResources& resources,
+                          resource::BufferUseHandle use) -> Result<GraphicsBufferRead, GraphError>;
 
 auto graphics_buffer_reads(const fg::FrameGraphBuilder&     graph,
-                                  const pass::GraphResources&      resources,
-                                  slice<resource::BufferUseHandle> uses)
+                           const pass::GraphResources&      resources,
+                           slice<resource::BufferUseHandle> uses)
     -> Result<Vec<GraphicsBufferRead>, GraphError>;
 auto graphics_io(const GraphicsPassResources& resources, GraphSerial kind) -> VulkanPassIO;
 auto resolve_graphics_inputs(const fg::FrameGraphBuilder& graph, PassId id,
-                                    GraphicsPassResources resources)
+                             GraphicsPassResources resources)
     -> Result<GraphicsPassResources, GraphError>;
 auto validate_graphics(const GraphicsPassResources& resources) -> Result<empty, GraphError>;
 struct GraphicsDrawDesc {
@@ -136,11 +134,10 @@ struct GraphicsClearDesc {
     }
 };
 auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id, pass::ContentRef target,
-                                   array<float, 4> clear, GraphSerial revision = 1,
-                                   String name = {}) -> Result<DeclaredContentPass, GraphError>;
-auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id,
-                                   fg::ResourceVersion target, array<float, 4> clear,
-                                   GraphSerial revision = 1, String name = {})
+                            array<float, 4> clear, GraphSerial revision = 1, String name = {})
+    -> Result<DeclaredContentPass, GraphError>;
+auto declare_graphics_clear(fg::FrameGraphBuilder& graph, PassId id, fg::ResourceVersion target,
+                            array<float, 4> clear, GraphSerial revision = 1, String name = {})
     -> Result<PassInput, GraphError>;
 struct GraphicsDrawRange {
     rstd::uint32_t count {}, first {};
@@ -176,9 +173,9 @@ struct PreparedGraphicsLayouts {
     PipelineLayoutAssignments assignments;
 };
 auto prepare_graphics_layouts(resource_registry::RenderResourceSystem& resources,
-                                     const Device& device, slice<PassInput> descriptions,
-                                     Vec<PipelineLayoutRequirement> requirements = {},
-                                     PipelineLayoutPolicy           policy       = {})
+                              const Device& device, slice<PassInput> descriptions,
+                              Vec<PipelineLayoutRequirement> requirements = {},
+                              PipelineLayoutPolicy           policy       = {})
     -> Result<PreparedGraphicsLayouts, resource::ResourceError>;
 
 struct GraphicsDrawCommands {

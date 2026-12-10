@@ -39,8 +39,7 @@ auto TextureRegistry::RegisterResource(TextureResourceRef                     de
     if (existing.is_some()) {
         auto handle  = **existing;
         auto texture = m_textures.get_mut(handle);
-        if (texture.is_none())
-            return Err(ResourceError { ResourceErrorKind::MissingDefinition });
+        if (texture.is_none()) return Err(ResourceError { ResourceErrorKind::MissingDefinition });
         if (! SameTextureRequest((**texture).request(), request)) {
             if ((**texture).request().definition != request.definition ||
                 (**texture).request().kind != request.kind ||
@@ -93,8 +92,7 @@ auto TextureRegistry::Publish(resource::TextureHandle                   handle,
     if (current.is_some() && (**current).source_generation != source_generation) {
         ++physical_generation;
     }
-    auto completion =
-        upload.is_some() ? allocation->UploadCompletion() : allocation->Completion();
+    auto completion = upload.is_some() ? allocation->UploadCompletion() : allocation->Completion();
     TexturePhysical physical {
         .allocation         = rstd::move(allocation),
         .generation         = physical_generation,
@@ -152,8 +150,7 @@ void TextureRegistry::ReservePublications() {
 
 void TextureRegistry::PublishSubmitted() {
     m_pending_uploads.retain([&](const u64&, Vec<PendingTextureUpload>& batch) {
-        if (batch.is_empty() ||
-            ! batch[usize()].physical.allocation->UploadCompletion().valid())
+        if (batch.is_empty() || ! batch[usize()].physical.allocation->UploadCompletion().valid())
             return true;
         for (auto& item : batch) {
             auto logical = ResolveTexture(item.handle);
@@ -250,9 +247,8 @@ void TextureRegistry::EvictUnused(bool transient_only) {
 void TextureRegistry::ClearGraphResources() {
     m_resources.retain([&](const resource::TextureHandle& handle, TexturePhysical&) {
         auto texture = m_textures.get(handle);
-        return texture.is_some() &&
-               ((**texture).request().kind == TextureRequestKind::Imported ||
-                (**texture).preserve_contents);
+        return texture.is_some() && ((**texture).request().kind == TextureRequestKind::Imported ||
+                                     (**texture).preserve_contents);
     });
 }
 
@@ -286,20 +282,17 @@ auto TextureRegistry::CloneSnapshot() const -> Snapshot {
     snapshot.textures.reserve(m_textures.len());
     auto textures = m_textures.iter();
     for (auto item = textures.next(); item.is_some(); item = textures.next()) {
-        (void)snapshot.textures.insert(*item->template get<0>(),
-                                       item->template get<1>()->clone());
+        (void)snapshot.textures.insert(*item->template get<0>(), item->template get<1>()->clone());
     }
     snapshot.resources.reserve(m_resources.len());
     auto resources = m_resources.iter();
     for (auto item = resources.next(); item.is_some(); item = resources.next()) {
-        (void)snapshot.resources.insert(*item->template get<0>(),
-                                        item->template get<1>()->clone());
+        (void)snapshot.resources.insert(*item->template get<0>(), item->template get<1>()->clone());
     }
     snapshot.handles.reserve(m_handles.len());
     auto handles = m_handles.iter();
     for (auto item = handles.next(); item.is_some(); item = handles.next()) {
-        (void)snapshot.handles.insert(item->template get<0>()->clone(),
-                                      *item->template get<1>());
+        (void)snapshot.handles.insert(item->template get<0>()->clone(), *item->template get<1>());
     }
     for (const auto& [key, definition] : m_legacy_definitions.iter())
         (void)snapshot.legacy_definitions.insert(key->clone(), definition->clone());

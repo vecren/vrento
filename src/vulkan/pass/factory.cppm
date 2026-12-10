@@ -23,8 +23,8 @@ public:
     TypedPassFactory(TypedPassFactory&& other)
         : backend_(rstd::move(*other.backend_.lock().unwrap())) {}
 
-    auto    Type() const -> rstd::any::TypeId { return rstd::any::TypeId::of<T>(); }
-    auto    PassType() const -> rstd::any::TypeId {
+    auto Type() const -> rstd::any::TypeId { return rstd::any::TypeId::of<T>(); }
+    auto PassType() const -> rstd::any::TypeId {
         return rstd::any::TypeId::of<typename Backend::Pass>();
     }
     auto Compile(const PassInput& desc, const PassExecutionInfo& pass,

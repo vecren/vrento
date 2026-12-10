@@ -23,7 +23,7 @@ struct TextureSpec {
     bool                                  initialize_history_transparent {};
     usize                                 sample_image_count { 1 };
     auto                                  source_request() const -> resource::TextureRequest;
-    auto clone() const -> TextureSpec;
+    auto                                  clone() const -> TextureSpec;
 };
 struct TextureUse {
     fg::ResourceVersion        version;

@@ -1,7 +1,7 @@
 module;
 
-#if !defined(_WIN32)
-#include <unistd.h>
+#if ! defined(_WIN32)
+#    include <unistd.h>
 #endif
 
 // Macros only — VVK_CHECK family.
@@ -334,11 +334,6 @@ private:
     virtual FrameSurfaceCompletionResult AbortRenderTarget(FrameSurfaceIdentity identity) = 0;
 };
 
-
-
-
-
-
 namespace vulkan
 {
 
@@ -397,9 +392,9 @@ private:
     rstd::uint32_t           m_api_version { WP_VULKAN_VERSION };
 
     mutable vvk::SurfaceKHR m_surface {};
-    BTreeSet<String> m_extensions { BTreeSet<String>::make() };
-    Vec<CString>     m_enabled_extensions;
-    BTreeSet<String> m_layers { BTreeSet<String>::make() };
+    BTreeSet<String>        m_extensions { BTreeSet<String>::make() };
+    Vec<CString>            m_enabled_extensions;
+    BTreeSet<String>        m_layers { BTreeSet<String>::make() };
 };
 
 // ShaderSpv / Uni_ShaderSpv now live in vrento.shader_compile (re-exported above).
@@ -468,7 +463,7 @@ struct ImageSlotsRef {
 
     rstd::ptrdiff_t active { 0 };
     auto            active_slot() const -> usize;
-    auto& getActive() const { return slots[active_slot()]; }
+    auto&           getActive() const { return slots[active_slot()]; }
     ImageSlotsRef();
     ~ImageSlotsRef();
     ImageSlotsRef(const ImageSlotsRef& other);
@@ -487,18 +482,18 @@ enum class PresentationMode
     FifoRelaxed
 };
 struct SwapchainOptions {
-    bool              require_srgb { false };
-    VkImageUsageFlags usage { VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT };
-    PresentationMode  presentation { PresentationMode::Fifo };
+    bool                                  require_srgb { false };
+    VkImageUsageFlags                     usage { VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT };
+    PresentationMode                      presentation { PresentationMode::Fifo };
     Option<VkSurfaceTransformFlagBitsKHR> pre_transform;
     VkCompositeAlphaFlagBitsKHR preferred_composite_alpha { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR };
-    bool              enable_present_timing { false };
+    bool                        enable_present_timing { false };
 };
 
 struct SwapchainPresentTiming {
     VkPresentStageFlagsEXT stages {};
-    bool absolute_time {};
+    bool                   absolute_time {};
 };
 
 class Swapchain {
@@ -506,30 +501,30 @@ public:
     static auto SurfaceExtent(const vvk::PhysicalDevice&, VkSurfaceKHR, VkExtent2D requested)
         -> Result<VkExtent2D, VkResult>;
     static bool Create(Device&, VkSurfaceKHR, VkExtent2D, Swapchain&, SwapchainOptions = {});
-    static auto CreateResult(const Device&, VkSurfaceKHR, VkExtent2D, Swapchain&, SwapchainOptions = {})
-        -> VkResult;
-    const vvk::SwapchainKHR& handle() const;
-    VkFormat                 format() const;
-    VkExtent2D               extent() const;
-    auto                     image_pixel_bytes() const -> VkDeviceSize;
-    VkPresentModeKHR         presentMode() const;
+    static auto CreateResult(const Device&, VkSurfaceKHR, VkExtent2D, Swapchain&,
+                             SwapchainOptions = {}) -> VkResult;
+    const vvk::SwapchainKHR&    handle() const;
+    VkFormat                    format() const;
+    VkExtent2D                  extent() const;
+    auto                        image_pixel_bytes() const -> VkDeviceSize;
+    VkPresentModeKHR            presentMode() const;
     VkCompositeAlphaFlagBitsKHR composite_alpha() const;
-    auto                     present_timing() const -> SwapchainPresentTiming { return m_present_timing; }
+    auto present_timing() const -> SwapchainPresentTiming { return m_present_timing; }
     // Uses the surface and pre-transform captured at swapchain creation.
     bool supports_incremental_present() const noexcept { return m_incremental_present; }
-    slice<ImageParameters>   images() const;
-    void                     reset();
+    slice<ImageParameters> images() const;
+    void                   reset();
 
 private:
-    vvk::SwapchainKHR    m_handle;
-    VkSurfaceFormatKHR   m_format {};
-    VkExtent2D           m_extent {};
-    VkPresentModeKHR     m_present_mode {};
+    vvk::SwapchainKHR           m_handle;
+    VkSurfaceFormatKHR          m_format {};
+    VkExtent2D                  m_extent {};
+    VkPresentModeKHR            m_present_mode {};
     VkCompositeAlphaFlagBitsKHR m_composite_alpha { VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR };
-    SwapchainPresentTiming m_present_timing;
-    bool m_incremental_present { false };
-    Vec<ImageParameters> m_images;
-    Vec<vvk::ImageView>  m_imageviews;
+    SwapchainPresentTiming      m_present_timing;
+    bool                        m_incremental_present { false };
+    Vec<ImageParameters>        m_images;
+    Vec<vvk::ImageView>         m_imageviews;
 };
 
 // ---------- Texture formats and upload staging ----------
@@ -726,7 +721,7 @@ public:
     const auto& handle() const { return m_device; }
     auto        lost() const -> bool { return __atomic_load_n(&m_lost, __ATOMIC_ACQUIRE); }
     auto        observe_result(VkResult result) const -> VkResult;
-    const auto&                  gpu() const { return m_gpu; }
+    const auto& gpu() const { return m_gpu; }
     const vvk::InstanceDispatch& instance_dispatch() const { return *m_instance_dispatch; }
     VkInstance                   instance_handle() const { return m_instance; }
     rstd::uint32_t               instance_api_version() const { return m_instance_api_version; }
@@ -742,7 +737,7 @@ public:
         -> Result<vvk::AllocatedBuffer, vvk::MemoryError>;
     const auto& cmd_pool() const { return m_command_pool; }
     const auto& swapchain() const { return m_swapchain; }
-    auto swapchain_image_pixel_bytes() const -> VkDeviceSize {
+    auto        swapchain_image_pixel_bytes() const -> VkDeviceSize {
         return m_swapchain_image_pixel_bytes.load(Ordering::Relaxed).to_primitive();
     }
     const auto& out_extent() const { return m_extent; }
@@ -796,7 +791,7 @@ private:
 // ---------- Util.hpp ----------
 
 bool CreateStagingBuffer(const vvk::MemoryAllocator& allocator, VkDeviceSize size,
-                                AllocatedBufferParameters& buffer);
+                         AllocatedBufferParameters& buffer);
 
 // ---------- BufferManager.hpp ----------
 
@@ -952,15 +947,17 @@ public:
 
     auto TryAllocate(const BufferAllocationRequest& request)
         -> Result<BufferAllocation, BackendError>;
-    auto TryQueueWrite(const BufferAllocation&, slice<rstd::uint8_t>, VkDeviceSize destination_offset = 0)
+    auto TryQueueWrite(const BufferAllocation&, slice<rstd::uint8_t>,
+                       VkDeviceSize destination_offset = 0)
         -> Result<BufferUploadTicket, BackendError>;
     auto TryQueueZero(const BufferAllocation&) -> Result<BufferUploadTicket, BackendError>;
     auto TryPreparePendingUploads(RecordedBufferUploads&) -> Result<empty, BackendError>;
     auto TryRecordUploads(vvk::CommandBuffer&, RecordedBufferUploads&)
         -> Result<empty, BackendError>;
     Option<BufferAllocation>   Allocate(const BufferAllocationRequest& request);
-    Option<BufferUploadTicket> QueueWrite(const BufferAllocation& allocation, slice<rstd::uint8_t> data,
-                                          VkDeviceSize destination_offset = 0);
+    Option<BufferUploadTicket> QueueWrite(const BufferAllocation& allocation,
+                                          slice<rstd::uint8_t>    data,
+                                          VkDeviceSize            destination_offset = 0);
 
     bool HasPendingUploads() const noexcept;
     auto statistics() const -> BufferUploadStatistics;
@@ -995,8 +992,8 @@ struct BufferBackend {
         }
 
         // Success consumes the borrowed bytes; GPU retirement owns staging independently.
-        auto QueueBufferWrite(rstd::ref<BufferAllocation> allocation,
-                              rstd::slice<rstd::u8> content, VkDeviceSize destination_offset = 0)
+        auto QueueBufferWrite(rstd::ref<BufferAllocation> allocation, rstd::slice<rstd::u8> content,
+                              VkDeviceSize destination_offset = 0)
             -> Result<BufferUploadTicket, BackendError> {
             return rstd::trait_call<1>(this, allocation, content, destination_offset);
         }
@@ -1093,7 +1090,7 @@ struct VertexInputState {
 };
 
 // ---------- LocalExSwapchain.hpp ----------
-#if !defined(_WIN32)
+#if ! defined(_WIN32)
 
 struct LocalExHandle {
     LocalExHandle(const LocalExHandle&)               = delete;
@@ -1176,7 +1173,7 @@ template<typename T>
 struct ExSwapchainStorage {
     mutable Box<T> swapchain;
 };
-}
+} // namespace detail
 } // namespace vrento
 
 export namespace rstd
@@ -1233,9 +1230,8 @@ struct Impl<vrento::vulkan::BufferBackend, vrento::vulkan::BufferManager>
 
 template<typename T, typename... Args>
 auto vrento::ExSwapchain::Make(Args&&... args) -> ExSwapchainOwner {
-    auto owner = ExSwapchainOwner::make(detail::ExSwapchainStorage<T> {
-        Box<T>::make(rstd::forward<Args>(args)...)
-    });
+    auto owner = ExSwapchainOwner::make(
+        detail::ExSwapchainStorage<T> { Box<T>::make(rstd::forward<Args>(args)...) });
     owner->AsSwapchain().m_owner = owner.downgrade();
     return owner;
 }

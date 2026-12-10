@@ -12,7 +12,7 @@ export namespace vrento::resource_registry
 using namespace rstd::prelude;
 
 struct RegistryBufferOwner {
-    vulkan::DeviceSession session;
+    vulkan::DeviceSession                    session;
     rstd::sync::Mutex<vulkan::BufferManager> manager;
 
     explicit RegistryBufferOwner(vulkan::DeviceSession device_session)
@@ -20,9 +20,9 @@ struct RegistryBufferOwner {
 };
 
 struct FrameSubmissionLease {
-    rstd::sync::Arc<RegistryBufferOwner>   buffer_owner;
-    PreparedResourceLeases                 resources;
-    texture::SubmissionReceipt             receipt;
+    rstd::sync::Arc<RegistryBufferOwner> buffer_owner;
+    PreparedResourceLeases               resources;
+    texture::SubmissionReceipt           receipt;
     struct Uploads {
         vulkan::RecordedBufferUploads          recorded_buffers;
         Option<vulkan::BufferUploadBatchLease> buffer_uploads;
@@ -44,7 +44,7 @@ export namespace vrento::resource_registry
 struct RegistryBufferBackend {
     const RegistryBufferOwner& owner;
 };
-}
+} // namespace vrento::resource_registry
 
 export namespace rstd
 {
@@ -67,4 +67,4 @@ struct Impl<vrento::vulkan::BufferBackend, vrento::resource_registry::RegistryBu
         return self().owner.manager.lock().unwrap()->TryQueueZero(*allocation);
     }
 };
-}
+} // namespace rstd

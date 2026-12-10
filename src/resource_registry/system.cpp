@@ -434,9 +434,11 @@ void RenderResourceSystem::ClosePipelinePreparation() {
     m_pipeline_preparation = None();
 }
 
-auto RenderResourceSystem::BeginPreparePlan(const resource::ResourcePlan& plan, ResourceContentProviders providers,
-                                            resource::ResourcePlanSections sections,
-                                            Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer) -> Result<u64, resource::ResourceError> {
+auto RenderResourceSystem::BeginPreparePlan(
+    const resource::ResourcePlan& plan, ResourceContentProviders providers,
+    resource::ResourcePlanSections                         sections,
+    Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
+    -> Result<u64, resource::ResourceError> {
     if (PrepareActive()) {
         return Err(resource::ResourceError {
             .kind    = resource::ResourceErrorKind::Busy,
@@ -446,9 +448,7 @@ auto RenderResourceSystem::BeginPreparePlan(const resource::ResourcePlan& plan, 
     if (! Ready())
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Closed,
                                              .message = rstd::format("resources are closed") });
-    m_prepare_status = {
-        ++m_next_prepare_id, ResourcePrepareState::Preparing, sections, None()
-    };
+    m_prepare_status = { ++m_next_prepare_id, ResourcePrepareState::Preparing, sections, None() };
     if (! m_registries.TextureEntries().BeginPrepareTransaction()) {
         auto error = resource::ResourceError {
             .kind    = resource::ResourceErrorKind::Busy,
@@ -459,7 +459,7 @@ auto RenderResourceSystem::BeginPreparePlan(const resource::ResourcePlan& plan, 
         return Err(rstd::move(error));
     }
     auto image_backend  = dyn<TexturePrepareBackend>::from_ref(m_registries.Textures());
-    auto manager = m_registries.BufferBackend();
+    auto manager        = m_registries.BufferBackend();
     auto buffer_backend = dyn<vulkan::BufferBackend>::from_ref(manager);
     ResourcePrepareService service(m_registries.TextureEntries(),
                                    Some(image_backend.as_mut_ref()),
@@ -477,16 +477,14 @@ auto RenderResourceSystem::BeginPreparePlan(const resource::ResourcePlan& plan, 
 }
 
 auto RenderResourceSystem::ContinuePreparePlan(
-                                               u64 id, Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
+    u64 id, Option<mut_ref<dyn<resource::TexturePrepareObserver>>> texture_observer)
     -> Result<ResourcePrepareProgress, resource::ResourceError> {
-    if (id != m_prepare_status.id ||
-        m_prepare_status.state != ResourcePrepareState::Preparing || ! m_prepare_session) {
+    if (id != m_prepare_status.id || m_prepare_status.state != ResourcePrepareState::Preparing ||
+        ! m_prepare_session) {
         auto error =
-            resource::ResourceError { .kind = resource::ResourceErrorKind::StaleTransaction,
-                                      .message =
-                                          "resource prepare transaction is not active"_Str };
-        error.contexts.push(
-            resource::ResourceErrorContext::Transaction(id, m_prepare_status.id));
+            resource::ResourceError { .kind    = resource::ResourceErrorKind::StaleTransaction,
+                                      .message = "resource prepare transaction is not active"_Str };
+        error.contexts.push(resource::ResourceErrorContext::Transaction(id, m_prepare_status.id));
         return Err(rstd::move(error));
     }
     auto& session   = *m_prepare_session;
@@ -498,7 +496,7 @@ auto RenderResourceSystem::ContinuePreparePlan(
         return Err(rstd::move(error));
     }
     auto image_backend  = dyn<TexturePrepareBackend>::from_ref(m_registries.Textures());
-    auto manager = m_registries.BufferBackend();
+    auto manager        = m_registries.BufferBackend();
     auto buffer_backend = dyn<vulkan::BufferBackend>::from_ref(manager);
     ResourcePrepareService service(m_registries.TextureEntries(),
                                    Some(image_backend.as_mut_ref()),
@@ -556,8 +554,7 @@ auto RenderResourceSystem::CommitPreparePlan(u64 id) -> Result<empty, resource::
             resource::ResourceError { .kind = resource::ResourceErrorKind::StaleTransaction,
                                       .message =
                                           "resource prepare transaction is not prepared"_Str };
-        error.contexts.push(
-            resource::ResourceErrorContext::Transaction(id, m_prepare_status.id));
+        error.contexts.push(resource::ResourceErrorContext::Transaction(id, m_prepare_status.id));
         return Err(rstd::move(error));
     }
     auto submitted = TryCommitUploads();
@@ -577,9 +574,10 @@ auto RenderResourceSystem::CommitPreparePlan(u64 id) -> Result<empty, resource::
     return Ok(empty {});
 }
 
-auto RenderResourceSystem::PreparePipeline(resource::PipelineUseHandle   pipeline_use,
-                                           resource::RenderPassUseHandle render_pass_use,
-                                           const vulkan::Device& device, vulkan::PipelineResourceRequest request)
+auto RenderResourceSystem::PreparePipeline(resource::PipelineUseHandle     pipeline_use,
+                                           resource::RenderPassUseHandle   render_pass_use,
+                                           const vulkan::Device&           device,
+                                           vulkan::PipelineResourceRequest request)
     -> Result<vrento::Preparation<PipelinePreparation>, resource::ResourceError> {
     Option<PipelineResourceResult> result;
     if (m_pipeline_preparation) {
@@ -587,16 +585,15 @@ auto RenderResourceSystem::PreparePipeline(resource::PipelineUseHandle   pipelin
         for (; index < m_pipeline_recipes.len(); ++index)
             if (m_pipeline_recipes[index].use == pipeline_use) break;
         if (index < m_pipeline_recipes.len() &&
-            ! m_registries.Pipelines().MatchesRecipe(m_pipeline_recipes[index].recipe,
-                                                     request)) {
+            ! m_registries.Pipelines().MatchesRecipe(m_pipeline_recipes[index].recipe, request)) {
             m_registries.Pipelines().ReleaseRecipe(m_pipeline_recipes[index].recipe);
             m_pipeline_recipes.remove(index);
             index = m_pipeline_recipes.len();
         }
         if (index == m_pipeline_recipes.len()) {
             auto signature = vulkan::MakeRenderPassResourceDesc(request);
-            auto recipe    = m_registries.Pipelines().RegisterRecipe(
-                rstd::move(request), m_registries.PipelineLayouts());
+            auto recipe = m_registries.Pipelines().RegisterRecipe(rstd::move(request),
+                                                                  m_registries.PipelineLayouts());
             if (recipe.is_none())
                 return Err(resource::ResourceError { resource::ResourceErrorKind::Invalid,
                                                      rstd::format("invalid pipeline recipe") });
@@ -630,12 +627,10 @@ auto RenderResourceSystem::PreparePipeline(resource::PipelineUseHandle   pipelin
     return PublishPipeline(pipeline_use, render_pass_use, result.unwrap());
 }
 
-auto RenderResourceSystem::PreparePipeline(resource::PipelineUseHandle                         pipeline_use,
-                                           resource::RenderPassUseHandle                       render_pass_use,
-                                           const vulkan::Device&                               device,
-                                           const rstd::sync::Arc<vulkan::PipelineStateRecipe>& source,
-                                           resource::PipelineLayoutHandle                      layout,
-                                           const vulkan::RenderPassResourceDesc&               signature)
+auto RenderResourceSystem::PreparePipeline(
+    resource::PipelineUseHandle pipeline_use, resource::RenderPassUseHandle render_pass_use,
+    const vulkan::Device& device, const rstd::sync::Arc<vulkan::PipelineStateRecipe>& source,
+    resource::PipelineLayoutHandle layout, const vulkan::RenderPassResourceDesc& signature)
     -> Result<vrento::Preparation<PipelinePreparation>, resource::ResourceError> {
     auto& pipelines = m_registries.Pipelines();
     auto& layouts   = m_registries.PipelineLayouts();
@@ -658,7 +653,7 @@ auto RenderResourceSystem::PreparePipeline(resource::PipelineUseHandle          
         if (value.error) return Err(value.error.take().unwrap());
         if (! value.pipeline)
             return Err(
-                resource::ResourceError { .kind = resource::ResourceErrorKind::MissingContent,
+                resource::ResourceError { .kind    = resource::ResourceErrorKind::MissingContent,
                                           .message = "prepare graphics pipeline failed"_Str });
         return PublishPipeline(pipeline_use, render_pass_use, value.pipeline.take().unwrap());
     }
@@ -695,10 +690,11 @@ auto RenderResourceSystem::PublishPipeline(resource::PipelineUseHandle   pipelin
     });
 }
 
-auto RenderResourceSystem::PrepareFramebuffer(resource::FramebufferUseHandle         framebuffer_use,
-                                              resource::RenderPassUseHandle          render_pass_use,
-                                              const vulkan::Device&                  device,
-                                              Vec<vulkan::FramebufferAttachmentDesc> attachments, VkExtent2D extent)
+auto RenderResourceSystem::PrepareFramebuffer(resource::FramebufferUseHandle framebuffer_use,
+                                              resource::RenderPassUseHandle  render_pass_use,
+                                              const vulkan::Device&          device,
+                                              Vec<vulkan::FramebufferAttachmentDesc> attachments,
+                                              VkExtent2D                             extent)
     -> Result<FramebufferPreparation, resource::ResourceError> {
     auto render_pass = m_prepared.Resolve(render_pass_use);
     if (render_pass.is_none()) {
@@ -734,7 +730,8 @@ auto RenderResourceSystem::PrepareFramebuffer(resource::FramebufferUseHandle    
     });
 }
 
-auto RenderResourceSystem::PrepareRenderPass(resource::RenderPassUseHandle use, const vulkan::Device& device,
+auto RenderResourceSystem::PrepareRenderPass(resource::RenderPassUseHandle         use,
+                                             const vulkan::Device&                 device,
                                              const vulkan::RenderPassResourceDesc& desc)
     -> Result<RenderPassPreparation, resource::ResourceError> {
     auto result = m_registries.RenderPasses().TryEnsure(device, desc);
@@ -759,9 +756,10 @@ auto RenderResourceSystem::PrepareRenderPass(resource::RenderPassUseHandle use, 
 }
 
 auto RenderResourceSystem::PrepareDescriptor(const vulkan::Device&          device,
-                                             resource::PipelineLayoutHandle pipeline_layout, u32 set_index,
-                                             slice<DescriptorImageBinding>  images,
-                                             slice<DescriptorBufferBinding> buffers, DescriptorBindingReuse reuse)
+                                             resource::PipelineLayoutHandle pipeline_layout,
+                                             u32 set_index, slice<DescriptorImageBinding> images,
+                                             slice<DescriptorBufferBinding> buffers,
+                                             DescriptorBindingReuse         reuse)
     -> Result<resource::DescriptorBindingHandle, resource::ResourceError> {
     auto layout_resource = m_registries.PipelineLayouts().Resolve(pipeline_layout);
     if (layout_resource.is_none() ||
@@ -831,7 +829,8 @@ auto RenderResourceSystem::BeginFrame() -> Result<texture::Submission, texture::
         if (! (*m_frame)->receipt.cancelled() && ! (*m_frame)->receipt.submitted())
             return Err(texture::Error { texture::ErrorKind::Busy });
         if ((*m_frame)->receipt.cancelled())
-            (*m_frame)->uploads.lock().unwrap()->recorded_buffers = vulkan::RecordedBufferUploads {};
+            (*m_frame)->uploads.lock().unwrap()->recorded_buffers =
+                vulkan::RecordedBufferUploads {};
         m_frame = None();
         m_registries.Textures().CancelRecording();
     }
@@ -849,21 +848,22 @@ auto RenderResourceSystem::BeginFrame() -> Result<texture::Submission, texture::
 
 auto RenderResourceSystem::PreparePendingUploads(texture::Submission& work)
     -> Result<PreparedResourceUploads, resource::ResourceError> {
-    if (! m_frame || (*m_frame)->uploads.lock().unwrap()->prepared || ! (*m_frame)->receipt.same(work.receipt()))
+    if (! m_frame || (*m_frame)->uploads.lock().unwrap()->prepared ||
+        ! (*m_frame)->receipt.same(work.receipt()))
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Invalid,
                                              .message = "wrong or prepared upload batch"_Str });
     auto recording = vulkan::texture_recording(work, TextureContext().session());
     if (recording.is_err())
-        return Err(
-            resource::ResourceError::texture(recording.unwrap_err(), "prepare uploads"_Str));
+        return Err(resource::ResourceError::texture(recording.unwrap_err(), "prepare uploads"_Str));
     m_registries.TextureEntries().ReservePublications();
     auto updates = m_registries.Textures().PreparePendingUploads(work);
     if (updates.is_err())
-        return Err(resource::ResourceError::texture(updates.unwrap_err(),
-                                                    "prepare texture updates"_Str));
+        return Err(
+            resource::ResourceError::texture(updates.unwrap_err(), "prepare texture updates"_Str));
     {
         auto uploads = (*m_frame)->uploads.lock().unwrap();
-        auto buffers = m_registries.BufferManager()->TryPreparePendingUploads(uploads->recorded_buffers);
+        auto buffers =
+            m_registries.BufferManager()->TryPreparePendingUploads(uploads->recorded_buffers);
         if (buffers.is_err()) return Err(resource::ResourceError::backend(buffers.unwrap_err()));
         uploads->prepared = true;
     }
@@ -873,10 +873,11 @@ auto RenderResourceSystem::PreparePendingUploads(texture::Submission& work)
                                       updates.unwrap()));
 }
 
-auto RenderResourceSystem::SubmitFrame(texture::Submission work) -> Result<texture::SubmissionToken, texture::Error> {
+auto RenderResourceSystem::SubmitFrame(texture::Submission work)
+    -> Result<texture::SubmissionToken, texture::Error> {
     if (m_frame.is_none() || ! (*m_frame)->receipt.same(work.receipt()))
         return Err(texture::Error { texture::ErrorKind::Invalid });
-    auto frame = m_frame->clone();
+    auto frame   = m_frame->clone();
     auto uploads = frame->uploads.lock().unwrap();
     if (! uploads->recorded && (uploads->prepared || HasPendingUploads()))
         return Err(texture::Error { texture::ErrorKind::Invalid });
@@ -899,10 +900,8 @@ auto RenderResourceSystem::SubmitFrame(texture::Submission work) -> Result<textu
         return Err(submitted.unwrap_err_unchecked());
     }
     auto token = rstd::move(submitted).unwrap_unchecked();
-    if (! frame->receipt.submitted())
-        return Err(texture::Error { texture::ErrorKind::Backend });
-    if (uploads->recorded &&
-        ! m_registries.Textures().ConfirmSubmitted(frame->receipt, token))
+    if (! frame->receipt.submitted()) return Err(texture::Error { texture::ErrorKind::Backend });
+    if (uploads->recorded && ! m_registries.Textures().ConfirmSubmitted(frame->receipt, token))
         return Err(texture::Error { texture::ErrorKind::Backend });
     if (uploads->buffer_uploads.is_some())
         m_registries.Buffers().MarkUploadsSubmitted(uploads->buffer_uploads->Tickets(), None());
@@ -913,8 +912,9 @@ auto RenderResourceSystem::SubmitFrame(texture::Submission work) -> Result<textu
 
 auto RenderResourceSystem::PrepareExternal(resource::ExternalUseHandle       external_use,
                                            resource::TextureUseHandle        source_use,
-                                           const vulkan::DeviceCapabilities& capabilities, FrameSurfaceLease lease,
-                                           rstd::uint32_t graphics_queue_family)
+                                           const vulkan::DeviceCapabilities& capabilities,
+                                           FrameSurfaceLease                 lease,
+                                           rstd::uint32_t                    graphics_queue_family)
     -> Result<empty, resource::ResourceError> {
     auto source = m_prepared.Resolve(source_use);
     if (source.is_none()) {
@@ -959,14 +959,10 @@ auto RenderResourceSystem::ReplaceDescriptorImages(resource::DescriptorBindingHa
     auto prepared = m_prepared.Resolve(handle);
     if (! prepared)
         return Err(resource::ResourceError {
-            .kind = resource::ResourceErrorKind::MissingDefinition,
-            .message =
-                rstd::format("prepared descriptor binding {} unavailable", handle.index) });
-    auto replacement =
-        m_registries.Descriptors().ReplaceImages(TextureContext().session().device(),
-                                                 **prepared,
-                                                 images,
-                                                 m_registries.DescriptorLayouts());
+            .kind    = resource::ResourceErrorKind::MissingDefinition,
+            .message = rstd::format("prepared descriptor binding {} unavailable", handle.index) });
+    auto replacement = m_registries.Descriptors().ReplaceImages(
+        TextureContext().session().device(), **prepared, images, m_registries.DescriptorLayouts());
     if (replacement.is_err()) return Err(replacement.unwrap_err());
     if (*replacement != **prepared) (void)m_prepared.Insert(replacement.unwrap());
     return Ok(empty {});

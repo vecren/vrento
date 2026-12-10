@@ -22,13 +22,13 @@ struct DeviceSession::State {
     rstd::uint64_t epoch {};
     Atomic<u32>    errors {};
     // Surface changes require retirement of the previous presentation users.
-    mutable Option<Box<dyn<SurfaceLifetime>>> native_surface;
+    mutable Option<Box<dyn<SurfaceLifetime>>>        native_surface;
     Option<Box<vvk::HostAllocator, SharedAllocator>> host_allocator;
-    Instance                                  instance;
-    vvk::DebugUtilsMessenger                  debug;
-    Device                                    device;
-    GraphicsOwner                             graphics;
-    rstd::sync::Mutex<empty>                  queue_access;
+    Instance                                         instance;
+    vvk::DebugUtilsMessenger                         debug;
+    Device                                           device;
+    GraphicsOwner                                    graphics;
+    rstd::sync::Mutex<empty>                         queue_access;
     ~State() {
         if (device.handle()) (void)device.handle().WaitIdle();
     }
@@ -85,15 +85,15 @@ auto DeviceSession::create(DeviceSessionOptions                        options,
         (! options.physical_device_uuid.is_empty() &&
          options.physical_device_uuid.len() != usize(VK_UUID_SIZE)))
         return Err(DeviceSessionError { DeviceSessionStage::Invalid });
-    auto allocator = host_allocator ? host_allocator->clone() : SharedAllocator {};
-    auto owner = rstd::sync::Arc<State>::make_in(allocator.clone());
-    auto          state = owner.get_mut().unwrap();
+    auto          allocator = host_allocator ? host_allocator->clone() : SharedAllocator {};
+    auto          owner     = rstd::sync::Arc<State>::make_in(allocator.clone());
+    auto          state     = owner.get_mut().unwrap();
     InstanceLayer layer { true, VALIDATION_LAYER_NAME };
     auto layers = options.validation ? slice<InstanceLayer>::from_raw_parts(&layer, usize(1))
                                      : slice<InstanceLayer> {};
     Vec<Extension, SharedAllocator> requested_extensions { allocator.clone() };
-    auto           instance_extensions = options.instance_extensions;
-    const bool     present_timing      = surface && options.swapchain.enable_present_timing;
+    auto                            instance_extensions = options.instance_extensions;
+    const bool present_timing = surface && options.swapchain.enable_present_timing;
     if (present_timing || options.validation) {
         requested_extensions.extend_from_slice(instance_extensions);
         if (present_timing)

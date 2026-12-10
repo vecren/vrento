@@ -7,9 +7,9 @@ export namespace vrento::vulkan
 {
 struct GraphFrameRequest {
     struct Buffer {
-        GraphBindingSlot    slot;
-        BufferAllocation    allocation;
-        Option<usize>       physical;
+        GraphBindingSlot slot;
+        BufferAllocation allocation;
+        Option<usize>    physical;
     };
     GraphBindings                  bindings;
     Vec<PassFrameBinding>          parameters;
@@ -30,15 +30,15 @@ enum class FrameState
 };
 class GraphFrame {
     Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources_;
-    Option<GraphPreparation>                     preparation_;
-    Option<texture::Submission>                  work_;
-    texture::SubmissionReceipt                   receipt_;
-    FrameState                                   state_ { FrameState::Pending };
-    Option<GraphExecutionErrorSnapshot>          error_;
-    Option<texture::SubmissionToken>             completion_;
+    Option<GraphPreparation>                                        preparation_;
+    Option<texture::Submission>                                     work_;
+    texture::SubmissionReceipt                                      receipt_;
+    FrameState                                                      state_ { FrameState::Pending };
+    Option<GraphExecutionErrorSnapshot>                             error_;
+    Option<texture::SubmissionToken>                                completion_;
 
-    GraphFrame(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources, GraphPreparation preparation,
-               texture::Submission work)
+    GraphFrame(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
+               GraphPreparation preparation, texture::Submission work)
         : resources_(rstd::move(resources)),
           preparation_(Some(rstd::move(preparation))),
           work_(Some(rstd::move(work))),
@@ -55,8 +55,8 @@ class GraphFrame {
 public:
     GraphFrame(const GraphFrame&) = delete;
     GraphFrame(GraphFrame&&)      = default;
-    static auto begin(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources, CompiledGraph graph,
-                      GraphFrameRequest request, texture::Submission work,
+    static auto begin(Arc<rstd::sync::Mutex<resource_registry::RenderResourceSystem>> resources,
+                      CompiledGraph graph, GraphFrameRequest request, texture::Submission work,
                       Vec<resource_registry::PreparedTextureUpdate> regions = {})
         -> Result<GraphFrame, GraphExecutionError> {
         if (! request.bindings.matches(graph.description().binding_layout()))
@@ -67,7 +67,8 @@ public:
             error.cause = vrento::vulkan::GraphExecutionCause::Resource(uploaded.unwrap_err());
             return Err(rstd::move(error));
         }
-        auto batch = Arc<rstd::sync::Mutex<resource_registry::PreparedResourceUploads>>::make(uploaded.unwrap());
+        auto batch = Arc<rstd::sync::Mutex<resource_registry::PreparedResourceUploads>>::make(
+            uploaded.unwrap());
         auto uploads = batch->lock().unwrap();
         for (auto& region : regions) {
             auto added = uploads->Add(rstd::move(region));
@@ -86,7 +87,7 @@ public:
             return Err(rstd::move(error));
         }
         for (auto& buffer : request.buffers) {
-            auto binding = uploads->BufferBinding(buffer.allocation);
+            auto binding  = uploads->BufferBinding(buffer.allocation);
             auto existing = request.bindings.resolve(buffer.slot);
             if (existing) {
                 if ((*existing)->Info().identity != binding->Info().identity)

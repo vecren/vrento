@@ -32,8 +32,8 @@ struct PreparedTexture {
     texture::SubmissionToken completion;
     Vec<usize>               physical_bindings;
     auto                     PhysicalBinding(usize slot) const -> Option<usize>;
-    auto TextureAt(usize slot) const -> Result<TextureSlot, texture::Error>;
-    auto ActiveTexture() const -> Result<TextureSlot, texture::Error>;
+    auto                     TextureAt(usize slot) const -> Result<TextureSlot, texture::Error>;
+    auto                     ActiveTexture() const -> Result<TextureSlot, texture::Error>;
 };
 
 struct PreparedTextureLease {
@@ -267,8 +267,8 @@ enum class ResourcePrepareProgress
 
 class ResourcePrepareSession {
 public:
-    ResourcePrepareSession(const ResourcePrepareSession&)                        = delete;
-    auto operator=(const ResourcePrepareSession&) -> ResourcePrepareSession&     = delete;
+    ResourcePrepareSession(const ResourcePrepareSession&)                    = delete;
+    auto operator=(const ResourcePrepareSession&) -> ResourcePrepareSession& = delete;
     ResourcePrepareSession(ResourcePrepareSession&&) noexcept;
     auto operator=(ResourcePrepareSession&&) noexcept -> ResourcePrepareSession& = delete;
     ~ResourcePrepareSession();

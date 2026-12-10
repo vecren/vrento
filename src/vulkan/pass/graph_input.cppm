@@ -6,12 +6,13 @@ export namespace vrento::vulkan
 {
 class GraphInput {
     struct Data {
-        fg::FrameGraph              graph;
-        Vec<PassInput>              descriptions;
-        pass::GraphResourceMap      resources;
+        fg::FrameGraph         graph;
+        Vec<PassInput>         descriptions;
+        pass::GraphResourceMap resources;
     };
     Arc<Data> data_;
     explicit GraphInput(Arc<Data> data): data_(rstd::move(data)) {}
+
 public:
     GraphInput(const GraphInput& other): data_(other.data_.clone()) {}
     GraphInput(GraphInput&&)                           = default;

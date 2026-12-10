@@ -24,7 +24,9 @@ auto FrameGraphData::clone() const -> FrameGraphData {
     return result;
 }
 
-auto ExecutionBatch::clone() const -> ExecutionBatch { return { queue, passes.clone(), waits.clone() }; }
+auto ExecutionBatch::clone() const -> ExecutionBatch {
+    return { queue, passes.clone(), waits.clone() };
+}
 
 auto VersionLifetime::clone() const -> VersionLifetime {
     return { version, uses.clone(), first, last, retained };
@@ -49,7 +51,8 @@ bool FrameGraphPlan::precedes(Index before, Index after) const {
     return precedes(before, after, workspace);
 }
 
-bool FrameGraphPlan::precedes(Index before, Index after, ligraph::SearchWorkspace& workspace) const {
+bool FrameGraphPlan::precedes(Index before, Index after,
+                              ligraph::SearchWorkspace& workspace) const {
     if (before >= successors.len().to_primitive() || after >= successors.len().to_primitive() ||
         before == after)
         return false;

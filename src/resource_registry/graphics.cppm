@@ -192,8 +192,7 @@ public:
         -> Result<FramebufferResourceResult, resource::ResourceError>;
 
     auto Ensure(const Device& device, const FramebufferResourceRequest& request,
-                detail::GraphicsProbe* probe = nullptr)
-        -> Option<FramebufferResourceResult>;
+                detail::GraphicsProbe* probe = nullptr) -> Option<FramebufferResourceResult>;
     void PruneExpired();
 
     void Reset();
@@ -246,7 +245,7 @@ class RenderPassRegistry {
         RenderPassCacheKey     key;
     };
     Option<KeyMemo> m_last_key;
-    u64             m_key_builds{};
+    u64             m_key_builds {};
 
     static bool LoadsUndefinedAttachment(const RenderPassResourceDesc& desc);
     static auto InvalidLoad() -> resource::ResourceError;
@@ -258,8 +257,7 @@ public:
         -> Result<RenderPassResourceResult, resource::ResourceError>;
 
     auto Ensure(const Device& device, const RenderPassResourceDesc& desc,
-                detail::GraphicsProbe* probe = nullptr)
-        -> Option<RenderPassResourceResult>;
+                detail::GraphicsProbe* probe = nullptr) -> Option<RenderPassResourceResult>;
     auto Ensure(const Device& device, const PipelineResourceRequest& request)
         -> Option<RenderPassResourceResult>;
 
@@ -468,7 +466,7 @@ public:
     };
 
     struct Resources {
-        Arc<vvk::RenderPass>   render_pass;
+        Arc<vvk::RenderPass>  render_pass;
         Arc<vvk::Framebuffer> framebuffer;
     };
 
@@ -494,10 +492,9 @@ private:
         -> Result<Framebuffers::Found, resource::ResourceError>;
 };
 
-auto
-create_pipeline_resource(const Device& device, const PipelineResourceDesc& desc,
-                         const RenderPassResourceDesc& signature, const vvk::RenderPass& pass,
-                         const Arc<PipelineLayoutResourceEntry>& layout, VkPipelineCache cache)
+auto create_pipeline_resource(const Device& device, const PipelineResourceDesc& desc,
+                              const RenderPassResourceDesc& signature, const vvk::RenderPass& pass,
+                              const Arc<PipelineLayoutResourceEntry>& layout, VkPipelineCache cache)
     -> Result<Arc<PipelineResourceEntry>, resource::ResourceError>;
 
 enum class PipelineReadiness
@@ -557,8 +554,7 @@ public:
     auto driver_cache() -> DriverPipelineCache& { return m_driver; }
     auto RequestRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
                        const RenderPassResourceDesc& render_pass, RenderPassRegistry& passes,
-                       bool retry = false)
-        -> Result<PipelineBuildRequest, resource::ResourceError>;
+                       bool retry = false) -> Result<PipelineBuildRequest, resource::ResourceError>;
     auto TryEnsure(const Device& device, PipelineResourceRequest request,
                    RenderPassRegistry& render_pass_cache, PipelineLayoutRegistry& pipeline_layouts)
         -> Result<vrento::Preparation<PipelineResourceResult>, resource::ResourceError>;
@@ -585,8 +581,8 @@ public:
     auto ReleaseRecipe(resource::PipelineRecipeHandle recipe) -> bool;
 
 private:
-    auto CompatibleRecipe(resource::PipelineRecipeHandle handle, const RenderPassResourceDesc& pass) const
-        -> const Recipe*;
+    auto CompatibleRecipe(resource::PipelineRecipeHandle handle,
+                          const RenderPassResourceDesc&  pass) const -> const Recipe*;
     auto RecordHit(Entry& slot, PipelineVariantKey key, RenderPassResourceResult pass)
         -> PipelineResourceResult;
     auto EnsureDescription(const Device& device, const PipelineResourceDesc& desc,

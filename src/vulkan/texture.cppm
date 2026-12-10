@@ -28,8 +28,7 @@ inline auto texture_aspects(tex::Aspect aspect) -> VkImageAspectFlags {
     return VkImageAspectFlags(tex::aspect_mask(aspect));
 }
 inline auto texture_aspects(TextureFormat format) -> VkImageAspectFlags {
-    return tex::format_layout(format).block_bytes ? texture_aspects(tex::format_aspect(format))
-                                                  : 0;
+    return tex::format_layout(format).block_bytes ? texture_aspects(tex::format_aspect(format)) : 0;
 }
 auto texture_stages(tex::Stages stages) -> VkPipelineStageFlags;
 struct NativeAccess {
@@ -41,8 +40,7 @@ struct NativeAccess {
     VkImageLayout        release_old_layout { VK_IMAGE_LAYOUT_UNDEFINED };
     friend bool          operator==(const NativeAccess&, const NativeAccess&) = default;
 };
-auto native_access(tex::AccessState state, tex::Aspect aspect = tex::Aspect::Color)
-    -> NativeAccess;
+auto native_access(tex::AccessState state, tex::Aspect aspect = tex::Aspect::Color) -> NativeAccess;
 auto image_usage(tex::Usage usage) -> VkImageUsageFlags;
 struct NativeTextureStates {
     // The slot belongs to the recording named by the enclosing texture access state.
@@ -58,7 +56,7 @@ struct NativeTexture {
     vvk::AllocatedImage              image;
     VkImage                          borrowed {};
     Option<Arc<dyn<rstd::any::Any>>> external;
-    Atomic<bool>                      uncertain {};
+    Atomic<bool>                     uncertain {};
     NativeTexture(DeviceSession s, vvk::AllocatedImage value)
         : session(rstd::move(s)), image(rstd::move(value)) {}
     NativeTexture(DeviceSession s, VkImage value, Arc<dyn<rstd::any::Any>> owner)
@@ -77,15 +75,13 @@ struct TextureDeviceStatus {
     }
 };
 struct NativeView {
-    DeviceSession  session;
-    vvk::ImageView view, attachment;
-    VkExtent2D     extent;
-    VkFormat       format;
+    DeviceSession         session;
+    vvk::ImageView        view, attachment;
+    VkExtent2D            extent;
+    VkFormat              format;
     VkSampleCountFlagBits samples;
-    tex::Aspect    attachment_aspect;
-    auto attachment_handle() const -> VkImageView {
-        return attachment ? *attachment : *view;
-    }
+    tex::Aspect           attachment_aspect;
+    auto attachment_handle() const -> VkImageView { return attachment ? *attachment : *view; }
 };
 struct NativeSampler {
     DeviceSession session;
@@ -101,8 +97,7 @@ inline auto native_image(const NativeTexture& texture) -> VkImage {
     return texture.borrowed ? texture.borrowed : texture.image.handle();
 }
 auto native_texture(const tex::TextureRef& texture) -> Result<VkImage, tex::Error>;
-auto checked_native_view(const tex::TextureViewRef& view)
-    -> Result<ref<NativeView>, tex::Error>;
+auto checked_native_view(const tex::TextureViewRef& view) -> Result<ref<NativeView>, tex::Error>;
 auto native_view(const tex::TextureViewRef& view) -> Result<VkImageView, tex::Error>;
 auto native_attachment_view(const tex::TextureViewRef& view) -> Result<VkImageView, tex::Error>;
 auto native_sampler(const tex::SamplerRef& sampler) -> Result<VkSampler, tex::Error>;
@@ -116,8 +111,7 @@ struct SampledImageBinding {
 };
 auto sampled_image(const tex::TextureViewRef& view, const tex::SamplerRef& sampler)
     -> Result<SampledImageBinding, tex::Error>;
-auto attachment_image(const tex::TextureViewRef& view)
-    -> Result<SampledImageBinding, tex::Error>;
+auto attachment_image(const tex::TextureViewRef& view) -> Result<SampledImageBinding, tex::Error>;
 struct QueueSignal {
     DeviceSession                     session;
     vvk::Semaphore                    semaphore;
@@ -135,7 +129,7 @@ struct SubmissionFence {
     vvk::Fence                       owned;
     VkFence                          borrowed {};
     Option<Arc<dyn<rstd::any::Any>>> owner;
-    Atomic<bool>                      completed {};
+    Atomic<bool>                     completed {};
     explicit SubmissionFence(DeviceSession value): session(rstd::move(value)) {}
     auto handle() const -> VkFence { return borrowed ? borrowed : *owned; }
     auto Poll() const -> Result<bool, tex::Error>;
@@ -221,8 +215,8 @@ struct ProducerReservation {
     tex::AccessState         final;
     Arc<dyn<rstd::any::Any>> owner;
     tex::Serial              identity;
-    Atomic<bool>              active { true };
-    Atomic<bool>              uncertain {};
+    Atomic<bool>             active { true };
+    Atomic<bool>             uncertain {};
     ProducerReservation(DeviceSession s, ProducerWriteDesc desc, ProducerTarget value,
                         tex::Serial id)
         : session(rstd::move(s)),
@@ -343,10 +337,10 @@ struct NativeWait {
     VkPipelineStageFlags stages {};
 };
 auto dependency_wait(const DeviceSession& session, const tex::SubmissionToken& token,
-                            tex::Stages stages) -> Result<NativeWait, tex::Error>;
+                     tex::Stages stages) -> Result<NativeWait, tex::Error>;
 struct TextureReadReservation {
     tex::TextureRef texture;
-    Atomic<bool>     active { true };
+    Atomic<bool>    active { true };
     bool            native_only;
     TextureReadReservation(tex::TextureRef value, bool native, tex::StorageAccess& storage);
     ~TextureReadReservation();
@@ -365,10 +359,10 @@ struct TextureRead {
     Arc<TextureReadReservation> reservation;
 };
 auto validate_sampled_texture(const DeviceSession& session, const tex::TextureViewRef& view,
-                                     tex::Stages stages, bool linear = false)
+                              tex::Stages stages, bool linear = false)
     -> Result<VkImageView, tex::Error>;
 auto prepare_texture_read(const DeviceSession& session, tex::TextureViewRef view,
-                                 tex::Stages stages, bool linear = false)
+                          tex::Stages stages, bool linear = false)
     -> Result<TextureRead, tex::Error>;
 auto commit_texture_read(const TextureRead& read, const tex::SubmissionToken& completion)
     -> Result<empty, tex::Error>;
@@ -391,7 +385,9 @@ struct NativeSubmissionParticipant {
     template<typename Self, typename = void>
     struct Api {
         using Trait = NativeSubmissionParticipant;
-        void Commit(tex::SubmissionToken token) const { rstd::trait_call<0>(this, rstd::move(token)); }
+        void Commit(tex::SubmissionToken token) const {
+            rstd::trait_call<0>(this, rstd::move(token));
+        }
         void Uncertain() const { rstd::trait_call<1>(this); }
         void Cancel() const { rstd::trait_call<2>(this); }
     };
@@ -411,8 +407,7 @@ class TextureRecording {
     };
     Option<usize> last_texture_;
 
-    auto FindTextureLocked(tex::StorageAccess& storage) const
-        -> Option<usize> {
+    auto FindTextureLocked(tex::StorageAccess& storage) const -> Option<usize> {
         return storage.recording == identity ? Some(usize(native_states(storage).recording_slot))
                                              : None();
     }
@@ -483,7 +478,8 @@ struct NativeQueueSubmit {
     template<typename Self, typename = void>
     struct Api {
         using Trait = NativeQueueSubmit;
-        auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const -> VkResult {
+        auto Submit(const vvk::Queue& queue, const VkSubmitInfo& info, VkFence fence) const
+            -> VkResult {
             return rstd::trait_call<0>(this, queue, info, fence);
         }
     };
@@ -553,21 +549,20 @@ public:
 auto texture_recording(tex::Submission& work, const DeviceSession& session)
     -> Result<mut_ref<TextureRecording>, tex::Error>;
 auto texture_recorded_in(tex::Submission& work, const DeviceSession& session,
-                                const tex::TextureViewRef& view) -> Result<bool, tex::Error>;
+                         const tex::TextureViewRef& view) -> Result<bool, tex::Error>;
 auto native_recording(tex::Submission& work, const DeviceSession& session)
     -> Result<VkCommandBuffer, tex::Error>;
 auto native_queue(tex::Submission& work, const DeviceSession& session)
     -> Result<QueueParameters, tex::Error>;
-auto release_texture(tex::Submission& work, const DeviceSession& session,
-                            tex::TextureAccess use, rstd::uint32_t destination)
-    -> Result<empty, tex::Error>;
+auto release_texture(tex::Submission& work, const DeviceSession& session, tex::TextureAccess use,
+                     rstd::uint32_t destination) -> Result<empty, tex::Error>;
 auto discard_texture_contents(tex::Submission& work, const DeviceSession& session,
-                                     const tex::TextureViewRef& view) -> Result<empty, tex::Error>;
+                              const tex::TextureViewRef& view) -> Result<empty, tex::Error>;
 auto attach_prepared_texture_read(TextureRecording&                  recording,
-                                         const Arc<TextureReadReservation>& reservation)
+                                  const Arc<TextureReadReservation>& reservation)
     -> Result<empty, tex::Error>;
 auto attach_prepared_texture_read(tex::Submission& work, const DeviceSession& session,
-                                         const Arc<TextureReadReservation>& reservation)
+                                  const Arc<TextureReadReservation>& reservation)
     -> Result<empty, tex::Error>;
 auto native_command_recording(tex::Submission& work, const DeviceSession& session)
     -> Result<vvk::CommandBuffer, tex::Error>;
@@ -587,36 +582,33 @@ public:
     auto record(tex::Submission& work) const -> Result<empty, tex::Error>;
 };
 auto generate_texture_mipmaps(tex::Submission& work, const DeviceSession& session,
-                                     tex::TextureViewRef view,
-                                     Option<tex::Range>  selection = None())
+                              tex::TextureViewRef view, Option<tex::Range> selection = None())
     -> Result<empty, tex::Error>;
 auto RecordFinalState(tex::Submission& work, const DeviceSession& session,
-                             tex::TextureAccess access) -> Result<empty, tex::Error>;
+                      tex::TextureAccess access) -> Result<empty, tex::Error>;
 auto RecordNativeAccess(tex::Submission& work, const DeviceSession& session,
-                               tex::TextureAccess access, NativeAccess state)
+                        tex::TextureAccess access, NativeAccess state) -> Result<empty, tex::Error>;
+auto AcquireTexture(tex::Submission& work, const DeviceSession& session, tex::TextureAccess access)
     -> Result<empty, tex::Error>;
-auto AcquireTexture(tex::Submission& work, const DeviceSession& session,
-                           tex::TextureAccess access) -> Result<empty, tex::Error>;
-auto ReleaseTexture(tex::Submission& work, const DeviceSession& session,
-                           tex::TextureAccess access, NativeAccess external)
-    -> Result<empty, tex::Error>;
+auto ReleaseTexture(tex::Submission& work, const DeviceSession& session, tex::TextureAccess access,
+                    NativeAccess external) -> Result<empty, tex::Error>;
 void record_surface_barrier(TextureRecording& recording, const FrameSurfaceLease& lease,
-                                   NativeAccess source, NativeAccess destination);
+                            NativeAccess source, NativeAccess destination);
 auto recordAcquire(tex::Submission& work, const DeviceSession& session,
-                          const FrameSurfaceLease& lease, Arc<dyn<rstd::any::Any>> owner,
-                          NativeAccess target = native_access({ tex::Access::ColorAttachment,
-                                                                tex::Stages::Color }))
+                   const FrameSurfaceLease& lease, Arc<dyn<rstd::any::Any>> owner,
+                   NativeAccess target = native_access({ tex::Access::ColorAttachment,
+                                                         tex::Stages::Color }))
     -> Result<empty, tex::Error>;
 auto recordSurfaceDependency(tex::Submission& work, const DeviceSession& session,
-                                    const FrameSurfaceLease& lease) -> Result<empty, tex::Error>;
+                             const FrameSurfaceLease& lease) -> Result<empty, tex::Error>;
 auto recordSurfaceAccess(tex::Submission& work, const DeviceSession& session,
-                                const FrameSurfaceLease& lease, Arc<dyn<rstd::any::Any>> owner,
-                                NativeAccess target) -> Result<empty, tex::Error>;
+                         const FrameSurfaceLease& lease, Arc<dyn<rstd::any::Any>> owner,
+                         NativeAccess target) -> Result<empty, tex::Error>;
 auto recordSurfaceFinalState(tex::Submission& work, const DeviceSession& session,
-                                    const FrameSurfaceLease& lease, NativeAccess state)
+                             const FrameSurfaceLease& lease, NativeAccess state)
     -> Result<empty, tex::Error>;
 auto recordRelease(tex::Submission& work, const DeviceSession& session,
-                          const FrameSurfaceLease& lease) -> Result<empty, tex::Error>;
+                   const FrameSurfaceLease& lease) -> Result<empty, tex::Error>;
 } // namespace vrento::vulkan
 
 export namespace rstd

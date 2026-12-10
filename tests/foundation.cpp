@@ -391,9 +391,9 @@ TEST(Foundation, Resources) {
     rstd_assert(ToVkType(TextureFilter::NEAREST) == VK_FILTER_NEAREST);
     rstd_assert(ToVkType(CompareOp::GreaterEqual) == VK_COMPARE_OP_GREATER_OR_EQUAL);
 
-    int released = 0;
+    int  released   = 0;
     auto make_image = [&] {
-        auto image = rstd::sync::Arc<Image>::make();
+        auto        image = rstd::sync::Arc<Image>::make();
         Image::Slot slot;
         slot.mipmaps.push(ImageData {
             .data = ImageDataPtr(new rstd::uint8_t[4], [&released](rstd::uint8_t* data) {
@@ -650,21 +650,20 @@ TEST(BackendErrors, DiagnosticDoesNotRetainOwnedCause) {
     EXPECT_EQ(snapshot.diagnostic.sources[usize()].as_str(), "owned failure"_str);
 }
 TEST(BackendErrors, TextureSnapshotDoesNotRetainOwnedCause) {
-    int drops {};
+    int                            drops {};
     Option<texture::ErrorSnapshot> snapshot;
     {
         auto io = rstd::io::error::Error::with_source(
             { rstd::io::error::ErrorKind::Other },
             Box<dyn<rstd::error::Error>>::make(vrento_test::foundation::OwnedFailure(drops)));
         auto error = texture::Error::from_backend(
-            { "upload texture"_Str,
-              BackendCause::Io(rstd::move(io), "/texture/input"_Str) });
+            { "upload texture"_Str, BackendCause::Io(rstd::move(io), "/texture/input"_Str) });
         snapshot = Some(texture::ErrorSnapshot::capture(error));
         EXPECT_EQ(drops, 0);
     }
     EXPECT_EQ(drops, 1);
     auto copied = snapshot.clone();
-    snapshot = None();
+    snapshot    = None();
     EXPECT_EQ(copied->kind, texture::ErrorKind::Backend);
     EXPECT_EQ(copied->native, 0);
     EXPECT_FALSE(copied->diagnostic.debug.is_empty());

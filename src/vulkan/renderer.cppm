@@ -181,8 +181,8 @@ private:
                     status_.reason = CompileReason::Description;
                 else if (! input.resources().same_bindings(previous.input.resources()) ||
                          resources.is_some() != previous.resources.is_some() ||
-                         (resources && ! Arc<GraphicsCompileResources>::ptr_eq(
-                                           *resources, *previous.resources)))
+                         (resources &&
+                          ! Arc<GraphicsCompileResources>::ptr_eq(*resources, *previous.resources)))
                     status_.reason = CompileReason::Resources;
                 else {
                     status_.reason = CompileReason::Reused;

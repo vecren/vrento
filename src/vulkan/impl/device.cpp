@@ -161,8 +161,8 @@ auto Device::ChooseDeviceQueue(VkSurfaceKHR surface)
 }
 
 auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent, Device& device,
-                       SwapchainOptions swapchain_options, const VkAllocationCallbacks* host_allocator)
-    -> Result<empty, BackendError> {
+                       SwapchainOptions             swapchain_options,
+                       const VkAllocationCallbacks* host_allocator) -> Result<empty, BackendError> {
     auto valid = ValidateGPU(inst.gpu(), exts, *inst.surface());
     if (valid.is_err()) return valid;
     device.m_instance             = *inst.inst();
@@ -174,10 +174,10 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
 
     auto enumerated = EnumateDeviceExts(inst.gpu(), device.m_extensions);
     if (enumerated.is_err()) return enumerated;
-    auto requested = Vec<Extension>::from(exts);
-    const bool rq_surface = ! inst.offscreen();
-    bool surface_maintenance = false, surface_capabilities2 = false;
-    bool properties2 = device.m_gpu.EffectiveApiVersion() >= VK_API_VERSION_1_1;
+    auto       requested           = Vec<Extension>::from(exts);
+    const bool rq_surface          = ! inst.offscreen();
+    bool       surface_maintenance = false, surface_capabilities2 = false;
+    bool       properties2 = device.m_gpu.EffectiveApiVersion() >= VK_API_VERSION_1_1;
     for (const auto& name : inst.enabled_extensions()) {
         auto value = name.as_ref().to_str().unwrap();
         surface_maintenance |= value == "VK_EXT_surface_maintenance1"_str;
@@ -199,13 +199,13 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         requested.push({ true, "VK_KHR_timeline_semaphore"_str });
     if (device.m_extensions.contains("VK_KHR_portability_subset"_str))
         requested.push({ true, "VK_KHR_portability_subset"_str });
-    auto selected = detail::SelectDeviceExtensionNames(
-        device.m_extensions, rstd::move(requested), rq_surface);
+    auto selected =
+        detail::SelectDeviceExtensionNames(device.m_extensions, rstd::move(requested), rq_surface);
     if (selected.is_err())
         return Err(BackendError { "select device extensions"_Str,
                                   BackendCause::Unsupported(selected.unwrap_err()) });
     device.m_enabled_device_extensions = rstd::move(selected).unwrap();
-    auto tested_exts   = BTreeSet<String>::make();
+    auto tested_exts                   = BTreeSet<String>::make();
     for (const auto& name : device.m_enabled_device_extensions) {
         tested_exts.insert(String::make(name.as_ref().to_str().unwrap()));
     }
@@ -231,22 +231,24 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         .pNext = &supported_sync2,
     };
     const bool maintenance_requested = tested_exts.contains("VK_EXT_swapchain_maintenance1"_str);
-    bool maintenance_required = false;
+    bool       maintenance_required  = false;
     for (const auto& ext : exts)
         if (ext.name == "VK_EXT_swapchain_maintenance1"_str && ext.required)
             maintenance_required = true;
-    const bool maintenance_dependencies = surface_maintenance && properties2 &&
-        tested_exts.contains("VK_KHR_swapchain"_str);
+    const bool maintenance_dependencies =
+        surface_maintenance && properties2 && tested_exts.contains("VK_KHR_swapchain"_str);
     const bool query_maintenance = maintenance_requested && maintenance_dependencies;
     VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT supported_maintenance {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
     };
     if (query_maintenance) supported_ycbcr.pNext = &supported_maintenance;
-    supported_maintenance.pNext    = &supported_sync2;
-    const bool query_present_id = surface_capabilities2 && properties2 &&
-        tested_exts.contains("VK_KHR_swapchain"_str) && tested_exts.contains("VK_KHR_present_id2"_str);
-    const bool query_present_timing = query_present_id && tested_exts.contains("VK_EXT_present_timing"_str) &&
-        tested_exts.contains("VK_KHR_calibrated_timestamps"_str);
+    supported_maintenance.pNext     = &supported_sync2;
+    const bool query_present_id     = surface_capabilities2 && properties2 &&
+                                      tested_exts.contains("VK_KHR_swapchain"_str) &&
+                                      tested_exts.contains("VK_KHR_present_id2"_str);
+    const bool query_present_timing = query_present_id &&
+                                      tested_exts.contains("VK_EXT_present_timing"_str) &&
+                                      tested_exts.contains("VK_KHR_calibrated_timestamps"_str);
     VkPhysicalDevicePresentId2FeaturesKHR supported_present_id {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
         .pNext = &supported_ycbcr,
@@ -276,9 +278,11 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
                      : (has_demote ? static_cast<void*>(&supported_demote) : &supported_timeline),
     };
     device.m_gpu.GetFeatures2KHR(supported2);
-    auto maintenance_choice = detail::SelectSwapchainMaintenance(
-        maintenance_requested, maintenance_required, maintenance_dependencies,
-        supported_maintenance.swapchainMaintenance1 != VK_FALSE);
+    auto maintenance_choice =
+        detail::SelectSwapchainMaintenance(maintenance_requested,
+                                           maintenance_required,
+                                           maintenance_dependencies,
+                                           supported_maintenance.swapchainMaintenance1 != VK_FALSE);
     if (maintenance_choice.is_err())
         return Err(BackendError { "select device extensions"_Str,
                                   BackendCause::Unsupported(maintenance_choice.unwrap_err()) });
@@ -290,9 +294,12 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         tested_exts.remove("VK_EXT_swapchain_maintenance1"_str);
     }
     const bool present_id = query_present_id && supported_present_id.presentId2;
-    const bool present_timing = present_id && query_present_timing && supported_present_timing.presentTiming;
-    const bool present_at_absolute_time = present_timing && supported_present_timing.presentAtAbsoluteTime;
-    auto select_present_extension = [&](ref<str> extension, bool enabled) -> Result<empty, BackendError> {
+    const bool present_timing =
+        present_id && query_present_timing && supported_present_timing.presentTiming;
+    const bool present_at_absolute_time =
+        present_timing && supported_present_timing.presentAtAbsoluteTime;
+    auto select_present_extension = [&](ref<str> extension,
+                                        bool     enabled) -> Result<empty, BackendError> {
         if (enabled || ! tested_exts.contains(extension)) return Ok(empty {});
         for (const auto& ext : exts)
             if (ext.required && ext.name == extension)
@@ -307,8 +314,7 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     rstd_try(select_present_extension("VK_EXT_present_timing"_str, present_timing));
     rstd_try(select_present_extension("VK_KHR_present_id2"_str, present_id));
     auto tested_exts_c = Vec<const char*>::with_capacity(device.m_enabled_device_extensions.len());
-    for (const auto& name : device.m_enabled_device_extensions)
-        tested_exts_c.push(name.as_ptr());
+    for (const auto& name : device.m_enabled_device_extensions) tested_exts_c.push(name.as_ptr());
     if (! supported_timeline.timelineSemaphore) {
         return Err(BackendError { "create device"_Str,
                                   BackendCause::Unsupported("timelineSemaphore"_Str) });
@@ -374,14 +380,14 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     }
     enabled_timeline.pNext = &enabled_ycbcr;
     VkPhysicalDevicePresentId2FeaturesKHR enabled_present_id {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
-        .pNext = &enabled_ycbcr,
+        .sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
+        .pNext      = &enabled_ycbcr,
         .presentId2 = VK_TRUE,
     };
     VkPhysicalDevicePresentTimingFeaturesEXT enabled_present_timing {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
-        .pNext = &enabled_present_id,
-        .presentTiming = VK_TRUE,
+        .sType                 = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
+        .pNext                 = &enabled_present_id,
+        .presentTiming         = VK_TRUE,
         .presentAtAbsoluteTime = present_at_absolute_time ? VK_TRUE : VK_FALSE,
     };
     if (present_id) enabled_timeline.pNext = &enabled_present_id;
@@ -415,8 +421,12 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         .ppEnabledExtensionNames = tested_exts_c.data(),
         .pEnabledFeatures        = &enabled,
     };
-    auto created = vvk::Device::Create(
-        device.m_device, *device.m_gpu, inst.inst().Dispatch(), device_info, device.dld, host_allocator);
+    auto created = vvk::Device::Create(device.m_device,
+                                       *device.m_gpu,
+                                       inst.inst().Dispatch(),
+                                       device_info,
+                                       device.dld,
+                                       host_allocator);
     if (created.is_err())
         return Err(BackendError {
             "create device"_Str,
@@ -497,10 +507,10 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
             float_properties.shaderSignedZeroInfNanPreserveFloat32 != VK_FALSE,
         .max_sampler_anisotropy =
             enabled.samplerAnisotropy ? device.m_limits.maxSamplerAnisotropy : 1,
-        .present_timing = present_timing,
+        .present_timing           = present_timing,
         .present_at_absolute_time = present_at_absolute_time,
-        .google_display_timing = tested_exts.contains("VK_GOOGLE_display_timing"_str),
-        .incremental_present = tested_exts.contains("VK_KHR_incremental_present"_str),
+        .google_display_timing    = tested_exts.contains("VK_GOOGLE_display_timing"_str),
+        .incremental_present      = tested_exts.contains("VK_KHR_incremental_present"_str),
     };
 
     if (rq_surface) {
@@ -509,7 +519,8 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
         if (result != VK_SUCCESS)
             return Err(BackendError { "create swapchain"_Str, BackendCause::Native(result) });
         device.set_out_extent(device.m_swapchain.extent());
-        device.m_swapchain_image_pixel_bytes.store(u64(device.m_swapchain.image_pixel_bytes()), Ordering::Relaxed);
+        device.m_swapchain_image_pixel_bytes.store(u64(device.m_swapchain.image_pixel_bytes()),
+                                                   Ordering::Relaxed);
     }
     {
         VkCommandPoolCreateInfo info { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,

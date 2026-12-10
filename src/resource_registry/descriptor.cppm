@@ -318,8 +318,7 @@ struct PreparedDescriptorBinding {
         return true;
     }
 
-    auto UpdateImages(slice<DescriptorImageBinding> next)
-        -> Result<empty, resource::ResourceError>;
+    auto UpdateImages(slice<DescriptorImageBinding> next) -> Result<empty, resource::ResourceError>;
 
     void Record(vvk::CommandBuffer& command, VkPipelineLayout pipeline_layout,
                 DescriptorBindingRecordState& state,
