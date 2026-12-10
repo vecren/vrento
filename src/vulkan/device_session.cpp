@@ -8,6 +8,7 @@ import rstd;
 
 using namespace rstd::prelude;
 using namespace rstd::literals;
+using rstd::alloc::SharedAllocator;
 using rstd::sync::atomic::Atomic;
 using rstd::sync::atomic::Ordering;
 
@@ -22,7 +23,7 @@ struct DeviceSession::State {
     Atomic<u32>    errors {};
     // Surface changes require retirement of the previous presentation users.
     mutable Option<Box<dyn<SurfaceLifetime>>> native_surface;
-    Option<Box<vvk::HostAllocator>>           host_allocator;
+    Option<Box<vvk::HostAllocator, SharedAllocator>> host_allocator;
     Instance                                  instance;
     vvk::DebugUtilsMessenger                  debug;
     Device                                    device;
@@ -84,12 +85,13 @@ auto DeviceSession::create(DeviceSessionOptions                        options,
         (! options.physical_device_uuid.is_empty() &&
          options.physical_device_uuid.len() != usize(VK_UUID_SIZE)))
         return Err(DeviceSessionError { DeviceSessionStage::Invalid });
-    auto          owner = rstd::sync::Arc<State>::make();
+    auto allocator = host_allocator ? host_allocator->clone() : SharedAllocator {};
+    auto owner = rstd::sync::Arc<State>::make_in(allocator.clone());
     auto          state = owner.get_mut().unwrap();
     InstanceLayer layer { true, VALIDATION_LAYER_NAME };
     auto layers = options.validation ? slice<InstanceLayer>::from_raw_parts(&layer, usize(1))
                                      : slice<InstanceLayer> {};
-    Vec<Extension> requested_extensions;
+    Vec<Extension, SharedAllocator> requested_extensions { allocator.clone() };
     auto           instance_extensions = options.instance_extensions;
     const bool     present_timing      = surface && options.swapchain.enable_present_timing;
     if (present_timing || options.validation) {
@@ -130,7 +132,7 @@ auto DeviceSession::create(DeviceSessionOptions                        options,
         state->native_surface = Some(rstd::move(native.lifetime));
         state->instance.setSurface(native.handle);
     }
-    Vec<Extension> extensions;
+    Vec<Extension, SharedAllocator> extensions { allocator.clone() };
     extensions.push({ false, "VK_EXT_shader_demote_to_helper_invocation"_str });
     extensions.push({ false, "VK_KHR_shader_float_controls"_str });
     for (const auto& extension : options.device_extensions) extensions.push(Extension(extension));
@@ -156,7 +158,8 @@ auto DeviceSession::create(DeviceSessionOptions                        options,
         extensions.push({ false, "VK_EXT_memory_budget"_str });
     Option<VkAllocationCallbacks> callbacks;
     if (host_allocator) {
-        state->host_allocator = Some(Box<vvk::HostAllocator>::make(host_allocator.take().unwrap()));
+        state->host_allocator = Some(Box<vvk::HostAllocator, SharedAllocator>::make_in(
+            rstd::move(allocator), host_allocator.take().unwrap()));
         callbacks             = Some((*state->host_allocator)->callbacks());
     }
     auto created = Device::TryCreate(state->instance,

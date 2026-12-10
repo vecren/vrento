@@ -15,32 +15,42 @@ class ShaderCode {
         return state.finish();
     }
 
-    struct Storage {
-        const Vec<rstd::uint32_t> words;
-        const u64                 content_hash;
-        explicit Storage(Vec<rstd::uint32_t> value)
-            : words(rstd::move(value)), content_hash(HashWords(words.as_slice())) {}
-    };
-    Option<Arc<Storage>> storage_;
+    using Words = Vec<rstd::uint32_t, ref<dyn<rstd::alloc::Allocator>>>;
+    Option<Arc<Words>> words_;
+    u64 content_hash_ {};
+
+    template <class Allocator>
+    static auto OwnWords(Vec<rstd::uint32_t, Allocator> words) -> ShaderCode {
+        ShaderCode result;
+        if (!words.is_empty()) {
+            result.content_hash_ = HashWords(words.as_slice());
+            result.words_ = Some(rstd::move(words).into_arc());
+        }
+        return result;
+    }
 
 public:
     ShaderCode() = default;
 
     static auto from(Vec<rstd::uint32_t> words) -> ShaderCode {
-        ShaderCode result;
-        if (! words.is_empty()) result.storage_ = Some(Arc<Storage>::make(rstd::move(words)));
-        return result;
+        return OwnWords(rstd::move(words));
     }
     static auto from(slice<rstd::uint32_t> words) -> ShaderCode {
         return from(Vec<rstd::uint32_t>::from(words));
     }
+    static auto from_in(slice<rstd::uint32_t> words, rstd::alloc::SharedAllocator allocator) -> ShaderCode {
+        auto owned = Vec<rstd::uint32_t, rstd::alloc::SharedAllocator>::with_capacity_in(words.len(),
+                                                                                       rstd::move(allocator));
+        owned.extend_from_slice(words);
+        return OwnWords(rstd::move(owned));
+    }
     auto as_slice() const -> slice<rstd::uint32_t> {
-        return storage_ ? (*storage_)->words.as_slice() : slice<rstd::uint32_t> {};
+        return words_ ? (*words_)->as_slice() : slice<rstd::uint32_t> {};
     }
     auto len() const -> usize { return as_slice().len(); }
-    auto capacity() const -> usize { return storage_ ? (*storage_)->words.capacity() : usize(); }
+    auto capacity() const -> usize { return words_ ? (*words_)->capacity() : usize(); }
     auto content_hash() const -> u64 {
-        if (storage_) return (*storage_)->content_hash;
+        if (words_) return content_hash_;
         static const auto empty_hash = HashWords({});
         return empty_hash;
     }
@@ -53,7 +63,8 @@ public:
     auto operator[](usize index) const -> const rstd::uint32_t& { return as_slice()[index]; }
     auto clone() const -> ShaderCode {
         ShaderCode result;
-        if (storage_) result.storage_ = Some(storage_->clone());
+        if (words_) result.words_ = Some(words_->clone());
+        result.content_hash_ = content_hash_;
         return result;
     }
     void clone_from(const ShaderCode& other) { *this = other.clone(); }
