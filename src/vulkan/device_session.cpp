@@ -16,16 +16,16 @@ namespace vrento::vulkan
 {
 // The registries are only accessed by their graphics owner.
 struct DeviceSession::GraphicsOwner {
-    SharedAllocator          allocator;
+    SharedAllocator           allocator;
     mutable GraphicsResources resources;
 
     explicit GraphicsOwner(SharedAllocator allocator)
         : allocator(rstd::move(allocator)),
-          resources { .descriptors           = {},
-                      .descriptor_snapshots  = {},
-                      .layouts               = {},
-                      .passes                = resource_registry::RenderPassRegistry(this->allocator),
-                      .pipelines             = resource_registry::PipelineRegistry(this->allocator),
+          resources { .descriptors          = {},
+                      .descriptor_snapshots = {},
+                      .layouts              = {},
+                      .passes    = resource_registry::RenderPassRegistry(this->allocator),
+                      .pipelines = resource_registry::PipelineRegistry(this->allocator),
                       .transient_descriptors = rstd::sync::Mutex<vvk::DescriptorRecycler>() } {}
 };
 struct DeviceSession::State {
@@ -91,15 +91,15 @@ auto DeviceSession::operator=(DeviceSession&& other) -> DeviceSession& {
 auto DeviceSession::create(DeviceSessionOptions                        options,
                            Option<mut_ref<dyn<SessionSurfaceFactory>>> surface,
                            Option<rstd::alloc::SharedAllocator>        host_allocator,
-                           SharedAllocator                            graphics_allocator)
+                           SharedAllocator                             graphics_allocator)
     -> Result<DeviceSession, DeviceSessionError> {
     if (! options.extent.width || ! options.extent.height ||
         (! options.physical_device_uuid.is_empty() &&
          options.physical_device_uuid.len() != usize(VK_UUID_SIZE)))
         return Err(DeviceSessionError { DeviceSessionStage::Invalid });
-    auto          allocator = host_allocator ? host_allocator->clone() : SharedAllocator {};
-    auto          owner     = rstd::sync::Arc<State>::make_in(allocator.clone(), rstd::move(graphics_allocator));
-    auto          state     = owner.get_mut().unwrap();
+    auto allocator = host_allocator ? host_allocator->clone() : SharedAllocator {};
+    auto owner = rstd::sync::Arc<State>::make_in(allocator.clone(), rstd::move(graphics_allocator));
+    auto state = owner.get_mut().unwrap();
     InstanceLayer layer { true, VALIDATION_LAYER_NAME };
     auto layers = options.validation ? slice<InstanceLayer>::from_raw_parts(&layer, usize(1))
                                      : slice<InstanceLayer> {};
@@ -251,8 +251,9 @@ auto DeviceSession::with_isolated_graphics() const -> Result<DeviceSession, Devi
     if (! valid()) return Err(DeviceSessionError { DeviceSessionStage::Invalid });
     if (lost()) return Err(DeviceSessionError { DeviceSessionStage::Lost, VK_ERROR_DEVICE_LOST });
     DeviceSession copy(state_.clone());
-    const auto& allocator = state_->graphics.allocator;
-    copy.graphics_ = Some(rstd::sync::Arc<GraphicsOwner>::make_in(allocator.clone(), allocator.clone()));
+    const auto&   allocator = state_->graphics.allocator;
+    copy.graphics_ =
+        Some(rstd::sync::Arc<GraphicsOwner>::make_in(allocator.clone(), allocator.clone()));
     auto initialized = copy.graphics_resources().pipelines.driver_cache().initialize(device(), {});
     if (initialized.is_err())
         return Err(DeviceSessionError { DeviceSessionStage::Device,

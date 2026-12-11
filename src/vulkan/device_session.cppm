@@ -110,9 +110,9 @@ public:
     ~DeviceSession();
     auto operator=(DeviceSession&& other) -> DeviceSession&;
 
-    static auto create(DeviceSessionOptions                        options        = {},
-                       Option<mut_ref<dyn<SessionSurfaceFactory>>> surface        = None(),
-                       Option<rstd::alloc::SharedAllocator>        host_allocator = {},
+    static auto create(DeviceSessionOptions                        options            = {},
+                       Option<mut_ref<dyn<SessionSurfaceFactory>>> surface            = None(),
+                       Option<rstd::alloc::SharedAllocator>        host_allocator     = {},
                        rstd::alloc::SharedAllocator                graphics_allocator = {})
         -> Result<DeviceSession, DeviceSessionError>;
     auto valid() const -> bool { return bool(state_); }

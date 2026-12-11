@@ -298,9 +298,9 @@ private:
         -> Result<vvk::RenderPass, resource::ResourceError>;
 
     detail::GraphicsCacheMap<RenderPassCacheKey, Entry, RenderPassCacheKeyEqual> m_entries;
-    u64       m_generation { 1 };
-    u64       m_next_index { 0 };
-    HandleMap m_handles;
+    u64                                                                          m_generation { 1 };
+    u64                                                                          m_next_index { 0 };
+    HandleMap                                                                    m_handles;
 };
 
 namespace detail
@@ -654,21 +654,21 @@ private:
 
     using HandleMap = HashMap<resource::PipelineHandle, Weak<PipelineResourceEntry>>;
 
-    detail::GraphicsCacheMap<PipelineVariantKey, Entry> m_entries;
-    HashMap<PipelineVariantKey, Arc<PipelineBuild>>   m_pending;
-    u64                                               m_generation { 1 };
-    u64                                               m_next_index { 0 };
-    HandleMap                                         m_handles;
-    PipelineCacheLimits                               m_limits;
-    PipelineCacheStats                                m_stats;
-    DriverPipelineCache                               m_driver;
-    VkDevice                                          m_device {};
-    u64                                               m_collection {};
-    detail::GraphicsCacheMap<resource::PipelineRecipeHandle, Recipe> m_recipes;
-    HashMap<const PipelineStateRecipe*, StateRecipes> m_state_recipes;
-    u64                                               m_next_recipe {};
+    detail::GraphicsCacheMap<PipelineVariantKey, Entry>                    m_entries;
+    HashMap<PipelineVariantKey, Arc<PipelineBuild>>                        m_pending;
+    u64                                                                    m_generation { 1 };
+    u64                                                                    m_next_index { 0 };
+    HandleMap                                                              m_handles;
+    PipelineCacheLimits                                                    m_limits;
+    PipelineCacheStats                                                     m_stats;
+    DriverPipelineCache                                                    m_driver;
+    VkDevice                                                               m_device {};
+    u64                                                                    m_collection {};
+    detail::GraphicsCacheMap<resource::PipelineRecipeHandle, Recipe>       m_recipes;
+    HashMap<const PipelineStateRecipe*, StateRecipes>                      m_state_recipes;
+    u64                                                                    m_next_recipe {};
     detail::GraphicsCacheMap<PipelineCacheKey, u64, PipelineCacheKeyEqual> m_states;
-    u64                                                                            m_next_state {};
+    u64                                                                    m_next_state {};
 };
 
 using PipelineResourceCache    = PipelineRegistry;

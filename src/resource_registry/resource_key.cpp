@@ -392,7 +392,7 @@ FramebufferCacheKey ToFramebufferCacheKey(CanonicalCacheKeyData data) {
 FramebufferAttachmentIdentity ToFramebufferAttachmentIdentity(CanonicalCacheKeyData data) {
     return FramebufferAttachmentIdentity { .value = data.value, .bytes = rstd::move(data.bytes) };
 }
-PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc,
+PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc&         desc,
                                       const rstd::alloc::SharedAllocator& allocator) {
     PipelineKeyWriter writer(allocator.clone());
     writer.writeString("pipeline-state-v2"_str);
@@ -450,7 +450,7 @@ PipelineCacheKey MakePipelineCacheKey(const PipelineResourceDesc& desc) {
 PipelineCacheKey MakePipelineCacheKey(const PipelineResourceRequest& request) {
     return MakePipelineCacheKey(MakePipelineResourceDesc(request));
 }
-RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc& desc,
+RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc&       desc,
                                           const rstd::alloc::SharedAllocator& allocator) {
     PipelineKeyWriter writer(allocator.clone());
     writer.writeString("render-pass-v1"_str);

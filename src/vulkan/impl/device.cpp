@@ -71,7 +71,7 @@ auto Device::ValidateGPU(vvk::PhysicalDevice gpu, slice<Extension> exts, VkSurfa
             BackendError { "validate device"_Str, BackendCause::Unsupported("present queue"_Str) });
 
     detail::DeviceExtensionNames extensions;
-    auto enumerated = EnumerateDeviceExtensions(gpu, extensions);
+    auto                         enumerated = EnumerateDeviceExtensions(gpu, extensions);
     if (enumerated.is_err()) return enumerated;
     bool requires_maintenance { false };
     for (auto& ext : exts) {
@@ -538,9 +538,8 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
             return Err(BackendError { "create command pool"_Str, BackendCause::Native(result) });
     }
     {
-        auto allocator =
-            vvk::MemoryAllocator::CreateOwned(*device.m_gpu, inst.inst().Dispatch(), device.dld,
-                                              rstd::move(metadata_allocator));
+        auto allocator = vvk::MemoryAllocator::CreateOwned(
+            *device.m_gpu, inst.inst().Dispatch(), device.dld, rstd::move(metadata_allocator));
         if (allocator.is_err())
             return Err(BackendError { "create memory allocator"_Str,
                                       BackendCause::Memory(allocator.unwrap_err()) });

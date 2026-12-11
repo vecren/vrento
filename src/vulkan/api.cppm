@@ -35,10 +35,10 @@ using rstd::sync::atomic::Ordering;
 
 namespace vrento::vulkan::detail
 {
-using DeviceExtensionNames = rstd::collections::HashSet<rstd::string::SmallStr,
-                                                       rstd::hash::RandomState,
-                                                       ::alloc::collections::DefaultHashEqual<rstd::string::SmallStr>,
-                                                       rstd::alloc::SharedAllocator>;
+using DeviceExtensionNames =
+    rstd::collections::HashSet<rstd::string::SmallStr, rstd::hash::RandomState,
+                               ::alloc::collections::DefaultHashEqual<rstd::string::SmallStr>,
+                               rstd::alloc::SharedAllocator>;
 }
 
 export namespace vrento
@@ -714,7 +714,7 @@ public:
     ~Device();
 
     static auto TryCreate(Instance&, slice<Extension>, VkExtent2D, Device&, SwapchainOptions = {},
-                          const VkAllocationCallbacks* host_allocator = nullptr,
+                          const VkAllocationCallbacks* host_allocator     = nullptr,
                           rstd::alloc::SharedAllocator metadata_allocator = {})
         -> Result<empty, BackendError>;
     static auto ValidateGPU(vvk::PhysicalDevice, slice<Extension>, VkSurfaceKHR)
@@ -778,11 +778,11 @@ private:
     vvk::PhysicalDevice          m_gpu;
     vvk::MemoryAllocator         m_allocator;
 
-    VkPhysicalDeviceLimits m_limits;
-    DeviceCapabilities     m_capabilities;
+    VkPhysicalDeviceLimits       m_limits;
+    DeviceCapabilities           m_capabilities;
     detail::DeviceExtensionNames m_extensions;
-    Vec<CString>           m_enabled_instance_extensions;
-    Vec<CString>           m_enabled_device_extensions;
+    Vec<CString>                 m_enabled_instance_extensions;
+    Vec<CString>                 m_enabled_device_extensions;
 
     mutable Swapchain m_swapchain;
     // Memory diagnostics can sample while the surface owner replaces the swapchain.

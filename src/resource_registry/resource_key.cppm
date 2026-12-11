@@ -50,7 +50,7 @@ struct PipelineResourceRequest {
     auto                clone() const -> PipelineResourceRequest;
 };
 
-using CacheKeyBytes = Vec<u8, rstd::alloc::SharedAllocator>;
+using CacheKeyBytes   = Vec<u8, rstd::alloc::SharedAllocator>;
 using CacheKeyShaders = Vec<ShaderCode, rstd::alloc::SharedAllocator>;
 
 struct PipelineCacheKey {
@@ -80,7 +80,7 @@ struct PipelineVariantKey {
 };
 
 struct RenderPassCacheKey {
-    rstd::size_t value { 0 };
+    rstd::size_t  value { 0 };
     CacheKeyBytes bytes;
 
     RenderPassCacheKey clone() const { return { .value = value, .bytes = bytes.clone() }; }
@@ -91,7 +91,7 @@ struct RenderPassCacheKey {
 };
 
 struct FramebufferCacheKey {
-    rstd::size_t value { 0 };
+    rstd::size_t  value { 0 };
     CacheKeyBytes bytes;
 
     FramebufferCacheKey clone() const { return { .value = value, .bytes = bytes.clone() }; }
@@ -102,7 +102,7 @@ struct FramebufferCacheKey {
 };
 
 struct FramebufferAttachmentIdentity {
-    rstd::size_t value { 0 };
+    rstd::size_t  value { 0 };
     CacheKeyBytes bytes;
 
     FramebufferAttachmentIdentity clone() const {
@@ -209,7 +209,7 @@ bool SameRenderPassCacheKey(const RenderPassCacheKey& lhs, const RenderPassCache
 bool SameFramebufferCacheKey(const FramebufferCacheKey& lhs, const FramebufferCacheKey& rhs);
 
 struct CanonicalCacheKeyData {
-    rstd::size_t value { 0 };
+    rstd::size_t  value { 0 };
     CacheKeyBytes bytes;
 };
 
@@ -409,7 +409,7 @@ FramebufferCacheKey ToFramebufferCacheKey(CanonicalCacheKeyData data);
 
 FramebufferAttachmentIdentity ToFramebufferAttachmentIdentity(CanonicalCacheKeyData data);
 
-PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc,
+PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc&         desc,
                                       const rstd::alloc::SharedAllocator& allocator = {});
 
 PipelineCacheKey MakePipelineVariantKey(const PipelineCacheKey&       state,
@@ -439,7 +439,7 @@ PipelineCacheKey MakePipelineCacheKey(const PipelineResourceDesc& desc);
 
 PipelineCacheKey MakePipelineCacheKey(const PipelineResourceRequest& request);
 
-RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc& desc,
+RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc&       desc,
                                           const rstd::alloc::SharedAllocator& allocator = {});
 
 RenderPassCacheKey MakeRenderPassCacheKey(const PipelineResourceRequest& request);

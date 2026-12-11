@@ -32,7 +32,7 @@ public:
         ShaderCode result;
         if (words && ! words->is_empty()) {
             result.content_hash_ = HashWords(words->as_slice());
-            result.words_ = Some(rstd::move(words));
+            result.words_        = Some(rstd::move(words));
         }
         return result;
     }
