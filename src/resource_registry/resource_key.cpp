@@ -155,7 +155,7 @@ void WriteCacheKey(PipelineKeyWriter& writer, const RenderPassCacheKey& key) {
     writer.writeBytes(key.bytes.as_slice());
 }
 auto WritePipelineShaderStages(PipelineKeyWriter& writer, slice<ShaderSpv> stages)
-    -> Vec<ShaderCode> {
+    -> CacheKeyShaders {
     struct StageRecord {
         vrento::ShaderType stage;
         ref<str>           entry_point;
@@ -179,7 +179,7 @@ auto WritePipelineShaderStages(PipelineKeyWriter& writer, slice<ShaderSpv> stage
     });
 
     writer.writeArraySize(records.len().to_primitive());
-    auto codes = Vec<ShaderCode>::with_capacity(records.len());
+    auto codes = CacheKeyShaders::with_capacity_in(records.len(), writer.allocator().clone());
     for (const auto& record : records) {
         WritePipelineScalar(writer, record.stage);
         writer.writeString(record.entry_point);
@@ -392,8 +392,9 @@ FramebufferCacheKey ToFramebufferCacheKey(CanonicalCacheKeyData data) {
 FramebufferAttachmentIdentity ToFramebufferAttachmentIdentity(CanonicalCacheKeyData data) {
     return FramebufferAttachmentIdentity { .value = data.value, .bytes = rstd::move(data.bytes) };
 }
-PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc) {
-    PipelineKeyWriter writer;
+PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc,
+                                      const rstd::alloc::SharedAllocator& allocator) {
+    PipelineKeyWriter writer(allocator.clone());
     writer.writeString("pipeline-state-v2"_str);
     writer.writeU32(desc.create_flags);
     writer.writeU32(desc.subpass);
@@ -449,8 +450,9 @@ PipelineCacheKey MakePipelineCacheKey(const PipelineResourceDesc& desc) {
 PipelineCacheKey MakePipelineCacheKey(const PipelineResourceRequest& request) {
     return MakePipelineCacheKey(MakePipelineResourceDesc(request));
 }
-RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc& desc) {
-    PipelineKeyWriter writer;
+RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc& desc,
+                                          const rstd::alloc::SharedAllocator& allocator) {
+    PipelineKeyWriter writer(allocator.clone());
     writer.writeString("render-pass-v1"_str);
     WriteRenderPassDesc(writer, desc);
     return ToRenderPassCacheKey(rstd::move(writer).finish());

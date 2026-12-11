@@ -17,7 +17,7 @@ static auto SelectSwapchainMaintenance(bool requested, bool required, bool depen
     return Ok(false);
 }
 
-static auto SelectExtensionNames(const BTreeSet<String>& supported, slice<Extension> requested)
+static auto SelectExtensionNames(const auto& supported, slice<Extension> requested)
     -> Result<Vec<CString>, String> {
     auto selected = BTreeSet<String>::make();
     for (const auto& extension : requested) {
@@ -37,7 +37,7 @@ static auto SelectExtensionNames(const BTreeSet<String>& supported, slice<Extens
     return Ok(rstd::move(names));
 }
 
-static auto SelectDeviceExtensionNames(const BTreeSet<String>& supported,
+static auto SelectDeviceExtensionNames(const auto& supported,
                                        Vec<Extension> requested, bool has_surface)
     -> Result<Vec<CString>, String> {
     const auto incremental_present = "VK_KHR_incremental_present"_str;

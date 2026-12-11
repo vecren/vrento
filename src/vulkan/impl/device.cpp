@@ -24,15 +24,18 @@ using namespace vrento::vulkan;
 namespace
 {
 
-auto EnumateDeviceExts(const vvk::PhysicalDevice& gpu, BTreeSet<String>& set)
+auto EnumerateDeviceExtensions(const vvk::PhysicalDevice& gpu, detail::DeviceExtensionNames& set)
     -> Result<empty, BackendError> {
     Vec<VkExtensionProperties> properties;
     auto                       result = gpu.EnumerateDeviceExtensionProperties(properties);
     if (result != VK_SUCCESS)
         return Err(
             BackendError { "enumerate device extensions"_Str, BackendCause::Native(result) });
-    for (auto& ext : properties)
-        set.insert(String::make(CStr::from_ptr(ext.extensionName).to_str().unwrap()));
+    set.reserve(properties.len());
+    for (const auto& ext : properties) {
+        auto name = CStr::from_ptr(ext.extensionName).to_str().unwrap();
+        set.insert(rstd::string::SmallStr::make_in(name, set.allocator().clone()));
+    }
     return Ok(empty {});
 }
 
@@ -67,8 +70,8 @@ auto Device::ValidateGPU(vvk::PhysicalDevice gpu, slice<Extension> exts, VkSurfa
         return Err(
             BackendError { "validate device"_Str, BackendCause::Unsupported("present queue"_Str) });
 
-    auto extensions = BTreeSet<String>::make();
-    auto enumerated = EnumateDeviceExts(gpu, extensions);
+    detail::DeviceExtensionNames extensions;
+    auto enumerated = EnumerateDeviceExtensions(gpu, extensions);
     if (enumerated.is_err()) return enumerated;
     bool requires_maintenance { false };
     for (auto& ext : exts) {
@@ -162,7 +165,9 @@ auto Device::ChooseDeviceQueue(VkSurfaceKHR surface)
 
 auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent, Device& device,
                        SwapchainOptions             swapchain_options,
-                       const VkAllocationCallbacks* host_allocator) -> Result<empty, BackendError> {
+                       const VkAllocationCallbacks* host_allocator,
+                       rstd::alloc::SharedAllocator metadata_allocator)
+    -> Result<empty, BackendError> {
     auto valid = ValidateGPU(inst.gpu(), exts, *inst.surface());
     if (valid.is_err()) return valid;
     device.m_instance             = *inst.inst();
@@ -172,7 +177,8 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     device.set_out_extent(extent);
     device.m_enabled_instance_extensions = Vec<CString>::from(inst.enabled_extensions());
 
-    auto enumerated = EnumateDeviceExts(inst.gpu(), device.m_extensions);
+    device.m_extensions = detail::DeviceExtensionNames::make_in(metadata_allocator.clone());
+    auto enumerated     = EnumerateDeviceExtensions(inst.gpu(), device.m_extensions);
     if (enumerated.is_err()) return enumerated;
     auto       requested           = Vec<Extension>::from(exts);
     const bool rq_surface          = ! inst.offscreen();
@@ -533,7 +539,8 @@ auto Device::TryCreate(Instance& inst, slice<Extension> exts, VkExtent2D extent,
     }
     {
         auto allocator =
-            vvk::MemoryAllocator::Create(*device.m_gpu, inst.inst().Dispatch(), device.dld);
+            vvk::MemoryAllocator::CreateOwned(*device.m_gpu, inst.inst().Dispatch(), device.dld,
+                                              rstd::move(metadata_allocator));
         if (allocator.is_err())
             return Err(BackendError { "create memory allocator"_Str,
                                       BackendCause::Memory(allocator.unwrap_err()) });

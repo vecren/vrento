@@ -21,16 +21,21 @@ class ShaderCode {
 
     template<class Allocator>
     static auto OwnWords(Vec<rstd::uint32_t, Allocator> words) -> ShaderCode {
-        ShaderCode result;
-        if (! words.is_empty()) {
-            result.content_hash_ = HashWords(words.as_slice());
-            result.words_        = Some(rstd::move(words).into_arc());
-        }
-        return result;
+        if (words.is_empty()) return ShaderCode {};
+        return from_shared(rstd::move(words).into_arc());
     }
 
 public:
     ShaderCode() = default;
+
+    static auto from_shared(Arc<Words> words) -> ShaderCode {
+        ShaderCode result;
+        if (words && ! words->is_empty()) {
+            result.content_hash_ = HashWords(words->as_slice());
+            result.words_ = Some(rstd::move(words));
+        }
+        return result;
+    }
 
     static auto from(Vec<rstd::uint32_t> words) -> ShaderCode {
         return OwnWords(rstd::move(words));

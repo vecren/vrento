@@ -278,7 +278,7 @@ auto PipelineRegistry::RegisterRecipe(PipelineResourceRequest       request,
     auto layout = layouts.Resolve(request.pipeline_layout);
     if (layout.is_none()) return None();
     auto desc  = MakePipelineResourceDesc(request);
-    auto state = InternState(MakePipelineStateKey(desc));
+    auto state = InternState(MakePipelineStateKey(desc, m_states.allocator()));
     if (state.is_none()) return None();
     return Some(InsertRecipe(rstd::move(desc), *state, layout.unwrap(), true));
 }
@@ -669,7 +669,7 @@ auto RenderPassRegistry::TryEnsure(const Device& device, const RenderPassResourc
     if (LoadsUndefinedAttachment(desc)) return Err(InvalidLoad());
     if (! m_last_key || m_last_key->desc != desc) {
         auto key_work = detail::GraphicsProbe::span(probe, detail::GraphicsWork::RenderPassKey);
-        m_last_key    = Some(KeyMemo { desc, MakeRenderPassCacheKey(desc) });
+        m_last_key    = Some(KeyMemo { desc, MakeRenderPassCacheKey(desc, m_entries.allocator()) });
         ++m_key_builds;
     }
     const auto& key    = m_last_key->key;
@@ -1010,7 +1010,7 @@ auto PipelineRegistry::TryEnsure(const Device& device, PipelineResourceRequest r
                                  PipelineLayoutRegistry& pipeline_layouts)
     -> Result<vrento::Preparation<PipelineResourceResult>, resource::ResourceError> {
     auto desc  = MakePipelineResourceDesc(request);
-    auto state = InternState(MakePipelineStateKey(desc));
+    auto state = InternState(MakePipelineStateKey(desc, m_states.allocator()));
     if (state.is_none())
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Capacity,
                                              .message = "pipeline state limit reached"_Str });
@@ -1040,7 +1040,7 @@ auto PipelineRegistry::RegisterStateRecipe(const Device&                   devic
     auto desc            = MakePipelineResourceDesc(source->state());
     desc.pipeline_layout = layout_handle;
     desc.raster.depthClampEnable &= device.capabilities().depth_clamp;
-    auto state = InternState(MakePipelineStateKey(desc));
+    auto state = InternState(MakePipelineStateKey(desc, m_states.allocator()));
     if (! state)
         return Err(resource::ResourceError { .kind    = resource::ResourceErrorKind::Capacity,
                                              .message = "pipeline state limit reached"_Str });

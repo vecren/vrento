@@ -9,11 +9,18 @@ import :resource_registry.descriptor;
 import :resource_registry.graphics_probe;
 import :resource_registry.resource_key;
 
+using rstd::alloc::SharedAllocator;
 using rstd::collections::HashMap;
 using rstd::sync::Arc;
 using rstd::sync::Weak;
 using namespace rstd::prelude;
 using namespace vrento::vulkan;
+
+namespace vrento::resource_registry::detail
+{
+template<typename K, typename V, typename Eq = ::alloc::collections::DefaultHashEqual<K>>
+using GraphicsCacheMap = HashMap<K, V, rstd::hash::RandomState, Eq, SharedAllocator>;
+}
 
 export namespace vrento::resource_registry
 {
@@ -251,6 +258,10 @@ class RenderPassRegistry {
     static auto InvalidLoad() -> resource::ResourceError;
 
 public:
+    RenderPassRegistry() = default;
+    explicit RenderPassRegistry(const SharedAllocator& allocator)
+        : m_entries(decltype(m_entries)::make_in(allocator.clone())) {}
+
     auto key_builds() const -> u64 { return m_key_builds; }
     auto TryEnsure(const Device& device, const RenderPassResourceDesc& desc,
                    detail::GraphicsProbe* probe = nullptr)
@@ -286,7 +297,7 @@ private:
                                  detail::GraphicsProbe* probe)
         -> Result<vvk::RenderPass, resource::ResourceError>;
 
-    HashMap<RenderPassCacheKey, Entry, rstd::hash::RandomState, RenderPassCacheKeyEqual> m_entries;
+    detail::GraphicsCacheMap<RenderPassCacheKey, Entry, RenderPassCacheKeyEqual> m_entries;
     u64       m_generation { 1 };
     u64       m_next_index { 0 };
     HandleMap m_handles;
@@ -550,6 +561,12 @@ class PipelineRegistry {
     struct Recipe;
 
 public:
+    PipelineRegistry() = default;
+    explicit PipelineRegistry(const SharedAllocator& allocator)
+        : m_entries(decltype(m_entries)::make_in(allocator.clone())),
+          m_recipes(decltype(m_recipes)::make_in(allocator.clone())),
+          m_states(decltype(m_states)::make_in(allocator.clone())) {}
+
     auto generation() const -> u64 { return m_generation; }
     auto driver_cache() -> DriverPipelineCache& { return m_driver; }
     auto RequestRecipe(const Device& device, resource::PipelineRecipeHandle recipe,
@@ -637,7 +654,7 @@ private:
 
     using HandleMap = HashMap<resource::PipelineHandle, Weak<PipelineResourceEntry>>;
 
-    HashMap<PipelineVariantKey, Entry>                m_entries;
+    detail::GraphicsCacheMap<PipelineVariantKey, Entry> m_entries;
     HashMap<PipelineVariantKey, Arc<PipelineBuild>>   m_pending;
     u64                                               m_generation { 1 };
     u64                                               m_next_index { 0 };
@@ -647,10 +664,10 @@ private:
     DriverPipelineCache                               m_driver;
     VkDevice                                          m_device {};
     u64                                               m_collection {};
-    HashMap<resource::PipelineRecipeHandle, Recipe>   m_recipes;
+    detail::GraphicsCacheMap<resource::PipelineRecipeHandle, Recipe> m_recipes;
     HashMap<const PipelineStateRecipe*, StateRecipes> m_state_recipes;
     u64                                               m_next_recipe {};
-    HashMap<PipelineCacheKey, u64, rstd::hash::RandomState, PipelineCacheKeyEqual> m_states;
+    detail::GraphicsCacheMap<PipelineCacheKey, u64, PipelineCacheKeyEqual> m_states;
     u64                                                                            m_next_state {};
 };
 

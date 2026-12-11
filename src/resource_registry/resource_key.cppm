@@ -50,10 +50,13 @@ struct PipelineResourceRequest {
     auto                clone() const -> PipelineResourceRequest;
 };
 
+using CacheKeyBytes = Vec<u8, rstd::alloc::SharedAllocator>;
+using CacheKeyShaders = Vec<ShaderCode, rstd::alloc::SharedAllocator>;
+
 struct PipelineCacheKey {
     rstd::size_t    value { 0 };
-    Vec<u8>         bytes;
-    Vec<ShaderCode> shader_codes;
+    CacheKeyBytes   bytes;
+    CacheKeyShaders shader_codes;
 
     PipelineCacheKey clone() const {
         return { .value = value, .bytes = bytes.clone(), .shader_codes = shader_codes.clone() };
@@ -78,7 +81,7 @@ struct PipelineVariantKey {
 
 struct RenderPassCacheKey {
     rstd::size_t value { 0 };
-    Vec<u8>      bytes;
+    CacheKeyBytes bytes;
 
     RenderPassCacheKey clone() const { return { .value = value, .bytes = bytes.clone() }; }
     void               clone_from(const RenderPassCacheKey& other) {
@@ -89,7 +92,7 @@ struct RenderPassCacheKey {
 
 struct FramebufferCacheKey {
     rstd::size_t value { 0 };
-    Vec<u8>      bytes;
+    CacheKeyBytes bytes;
 
     FramebufferCacheKey clone() const { return { .value = value, .bytes = bytes.clone() }; }
     void                clone_from(const FramebufferCacheKey& other) {
@@ -100,7 +103,7 @@ struct FramebufferCacheKey {
 
 struct FramebufferAttachmentIdentity {
     rstd::size_t value { 0 };
-    Vec<u8>      bytes;
+    CacheKeyBytes bytes;
 
     FramebufferAttachmentIdentity clone() const {
         return { .value = value, .bytes = bytes.clone() };
@@ -207,11 +210,14 @@ bool SameFramebufferCacheKey(const FramebufferCacheKey& lhs, const FramebufferCa
 
 struct CanonicalCacheKeyData {
     rstd::size_t value { 0 };
-    Vec<u8>      bytes;
+    CacheKeyBytes bytes;
 };
 
 class PipelineKeyWriter {
 public:
+    explicit PipelineKeyWriter(rstd::alloc::SharedAllocator allocator = {})
+        : m_bytes(rstd::move(allocator)) {}
+
     void writeArraySize(rstd::size_t value);
 
     void writeBool(bool value);
@@ -227,6 +233,7 @@ public:
     void writeBytes(slice<u8> value);
 
     CanonicalCacheKeyData finish() &&;
+    auto allocator() const -> const rstd::alloc::SharedAllocator& { return m_bytes.allocator(); }
 
 private:
     enum class ValueType : rstd::uint8_t
@@ -250,7 +257,7 @@ private:
 
     void writeRawU64(rstd::uint64_t value);
 
-    Vec<u8> m_bytes;
+    CacheKeyBytes m_bytes;
 };
 
 struct PipelineCacheKeyEqual {
@@ -279,7 +286,7 @@ inline void WritePipelineScalar(PipelineKeyWriter& writer, T value) {
 void WriteCacheKey(PipelineKeyWriter& writer, const RenderPassCacheKey& key);
 
 auto WritePipelineShaderStages(PipelineKeyWriter& writer, slice<ShaderSpv> stages)
-    -> Vec<ShaderCode>;
+    -> CacheKeyShaders;
 
 void WritePipelineVertexInput(PipelineKeyWriter&                       writer,
                               slice<VkVertexInputBindingDescription>   bindings,
@@ -402,7 +409,8 @@ FramebufferCacheKey ToFramebufferCacheKey(CanonicalCacheKeyData data);
 
 FramebufferAttachmentIdentity ToFramebufferAttachmentIdentity(CanonicalCacheKeyData data);
 
-PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc);
+PipelineCacheKey MakePipelineStateKey(const PipelineResourceDesc& desc,
+                                      const rstd::alloc::SharedAllocator& allocator = {});
 
 PipelineCacheKey MakePipelineVariantKey(const PipelineCacheKey&       state,
                                         const RenderPassResourceDesc& render_pass);
@@ -431,7 +439,8 @@ PipelineCacheKey MakePipelineCacheKey(const PipelineResourceDesc& desc);
 
 PipelineCacheKey MakePipelineCacheKey(const PipelineResourceRequest& request);
 
-RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc& desc);
+RenderPassCacheKey MakeRenderPassCacheKey(const RenderPassResourceDesc& desc,
+                                          const rstd::alloc::SharedAllocator& allocator = {});
 
 RenderPassCacheKey MakeRenderPassCacheKey(const PipelineResourceRequest& request);
 
