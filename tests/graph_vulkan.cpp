@@ -1747,6 +1747,52 @@ TEST(GraphVulkan, ImportedTextureReadsReserveOnlyUnwrittenStorage) {
     }
     EXPECT_EQ(session.validation_errors(), 0u);
 }
+TEST(GraphVulkan, FreezeImportedReadAfterUploadInSameSubmission) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context = vk::TextureContext::create(session).unwrap();
+    auto texture = context.CreateTexture(tex::TextureDesc { .extent = { 1, 1 } }).unwrap();
+    auto view    = context.CreateView(texture, {}).unwrap();
+    vk::PassExecutionInfo pass { .id = { 1 }, .kind = 9 };
+    pass.uses.push({ { 1, 1 }, 0 });
+    const auto  layout = vk::GraphBindingLayout::for_pass(1, pass);
+    const auto& read   = pass.uses[usize()];
+    auto        freeze = [&](tex::Submission& work) {
+        vk::GraphBindings bindings(layout);
+        bindings
+            .bind(read.binding,
+                  rstd::sync::Arc<dyn<vk::GraphBinding>>::make(vk::GraphTextureBinding(view)))
+            .unwrap();
+        return rstd::move(bindings).freeze(session, {}, &work);
+    };
+
+    auto    upload = context.Begin().unwrap();
+    Vec<u8> bytes;
+    bytes.resize(usize(4), u8(127));
+    upload.commands()
+        ->Upload({ .target = view, .width = 1, .height = 1, .bytes = rstd::move(bytes) })
+        .unwrap();
+    auto other   = context.Begin().unwrap();
+    auto blocked = freeze(other);
+    ASSERT_TRUE(blocked.is_err());
+    auto error = blocked.unwrap_err();
+    EXPECT_EQ(error.stage, vk::GraphExecutionStage::Binding);
+    EXPECT_EQ(error.pass, pass.id);
+    EXPECT_EQ(error.resource, read.resource);
+    ASSERT_TRUE(error.texture_error());
+    EXPECT_EQ((*error.texture_error())->kind, tex::ErrorKind::Busy);
+
+    auto uploaded = freeze(upload).unwrap();
+    uploaded.use(upload, read, pass.id).unwrap();
+    context.wait(context.Submit(rstd::move(upload)).unwrap()).unwrap();
+    auto stale = uploaded.use(other, read, pass.id);
+    ASSERT_TRUE(stale.is_err());
+    EXPECT_EQ(stale.unwrap_err().stage, vk::GraphExecutionStage::Binding);
+    auto current = freeze(other).unwrap();
+    current.use(other, read, pass.id).unwrap();
+    current.use(other, read, pass.id).unwrap();
+    context.wait(context.Submit(rstd::move(other)).unwrap()).unwrap();
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
 TEST(GraphVulkan, RepeatedFrozenTextureReadSurvivesCancelUntilSubmit) {
     auto    session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto    context = vk::TextureContext::create(session).unwrap();

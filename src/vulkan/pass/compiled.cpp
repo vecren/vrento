@@ -124,14 +124,15 @@ auto NativeFrameBackend::prepare_at(usize slot, const PassExecutionInfo& pass,
               GraphExecutionError> {
     if (slot >= owner->entries.len() || owner->entries[slot].id != pass.id)
         return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
-    const auto& input    = inputs[slot];
-    const auto& selected = input ? *input : owner->entries[slot].native;
+    auto*       input    = inputs.is_empty() ? nullptr : &inputs[slot];
+    const auto& selected = input && *input ? **input : owner->entries[slot].native;
     auto*       probe    = detail::GraphProbe::current();
     auto        prepared = prepare_native(*owner->execution, pass.id, selected, context, probe);
     if (prepared.is_err()) return Err(prepared.unwrap_err());
     if (! prepared->ready()) return Ok(PendingPreparation {});
     auto wrap = detail::GraphProbe::span(probe, detail::GraphWork::WrapPass);
-    return Ok(PreparedGraphProgram::PreparedPass(prepared->take_ready(), input.clone()));
+    if (! input) return Ok(PreparedGraphProgram::PreparedPass(prepared->take_ready()));
+    return Ok(PreparedGraphProgram::PreparedPass(prepared->take_ready(), input->take()));
 }
 
 auto StandaloneFrameBackend::prepare_scope(const GraphicsDescription& description,
@@ -202,8 +203,11 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
     auto  setup = detail::GraphProbe::span(probe, detail::GraphWork::FrameSetup);
     data_->execution->frame();
     auto inputs_span = detail::GraphProbe::span(probe, detail::GraphWork::Inputs);
-    auto slots       = Vec<Option<Arc<dyn<VulkanPass>>>>::with_capacity(data_->entries.len());
-    for (usize i {}; i < data_->entries.len(); ++i) slots.push(None());
+    Vec<Option<Arc<dyn<VulkanPass>>>> slots;
+    if (! inputs.is_empty())
+        slots.resize_with(data_->entries.len(), [] {
+            return None<Arc<dyn<VulkanPass>>>();
+        });
     for (const auto& input : inputs) {
         if (! Arc<PassBindingOwner>::ptr_eq(input.owner_, data_->identity) ||
             input.slot_ >= data_->entries.len())
@@ -253,6 +257,6 @@ auto CompiledGraph::instantiate(GraphBindings bindings, slice<PassFrameBinding> 
     if (probe) finish = probe->span(detail::GraphWork::Finish);
     if (result.is_err()) return Err(result.unwrap_err());
     if (*result == FrameProgress::Pending) return Ok(PendingPreparation {});
-    return Ok(preparation.program().unwrap());
+    return Ok(rstd::move(preparation.program_));
 }
 } // namespace vrento::vulkan

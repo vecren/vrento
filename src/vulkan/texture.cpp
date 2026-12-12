@@ -251,7 +251,7 @@ auto dependency_wait(const DeviceSession& session, const tex::SubmissionToken& t
 }
 TextureReadReservation::TextureReadReservation(tex::TextureRef value, bool native,
                                                tex::StorageAccess& storage)
-    : texture(rstd::move(value)), native_only(native) {
+    : texture(rstd::move(value)), native_only(native), revision_(storage.content_revision) {
     ++storage.prepared_reads;
     if (native_only) ++storage.prepared_native_reads;
 }
@@ -268,19 +268,30 @@ void TextureReadReservation::release() const {
 }
 auto reserve_texture_read(const DeviceSession& session, const tex::TextureViewRef& view)
     -> Result<Arc<TextureReadReservation>, tex::Error> {
+    return TextureReadReservation::reserve(session, view, nullptr);
+}
+auto TextureReadReservation::reserve(const DeviceSession& session, const tex::TextureViewRef& view,
+                                     const NativeTexture* native)
+    -> Result<Arc<TextureReadReservation>, tex::Error> {
     if (! session.valid() || ! view.valid()) return Err(tex::Error { tex::ErrorKind::Invalid });
     auto id = view.texture().identity();
     if (id.device != session.epoch() || id.epoch != session.epoch())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
-    auto native = checked_native_texture(view.texture());
-    if (native.is_err()) return Err(native.unwrap_err());
+    if (native) {
+        auto status = native_texture_status(view.texture(), *native);
+        if (status.is_err()) return Err(status.unwrap_err());
+    } else {
+        auto resolved = checked_native_texture(view.texture());
+        if (resolved.is_err()) return Err(resolved.unwrap_err());
+        native = &**resolved;
+    }
     if (rstd::any::downcast_ref<NativeView>(tex::BackendAccess::View(view)).is_none())
         return Err(tex::Error { tex::ErrorKind::DeviceMismatch });
     auto access = tex::BackendAccess::Lock(view.texture());
     if (! tex::BackendAccess::Permits(view, *access, false))
         return Err(tex::Error { tex::ErrorKind::Invalid });
     if (access->recording) return Err(tex::Error { tex::ErrorKind::Busy });
-    if ((**native).is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
+    if (native->is_uncertain()) return Err(tex::Error { tex::ErrorKind::Closed });
     const auto range      = view.description().range;
     const auto mip_levels = view.texture().description().mip_levels;
     for (tex::Count layer = range.first_layer; layer < range.first_layer + range.layer_count;
@@ -400,6 +411,13 @@ auto TextureRecording::FlushUploads() -> Result<empty, tex::Error> {
     if (recorded.is_err()) return Err(tex::Error::from_backend(recorded.unwrap_err()));
     return Ok(empty {});
 }
+void TextureRecording::reserve_graph(usize texture_slots, usize read_slots) {
+    // Uploads or an earlier graph may already have registered these textures.
+    textures.reserve(texture_slots.saturating_sub(textures.len()));
+    views.reserve(texture_slots.saturating_sub(views.len()));
+    dependencies.reserve(texture_slots.saturating_sub(dependencies.len()));
+    prepared_reads.reserve(read_slots.saturating_sub(prepared_reads.len()));
+}
 auto TextureRecording::record_access(const AccessUse& use, tex::TextureViewRef* owned_view,
                                      const NativeTexture* backing, bool emit_barrier,
                                      Option<NativeAccess> final, bool handoff)
@@ -462,12 +480,13 @@ auto TextureRecording::record_access(const AccessUse& use, tex::TextureViewRef* 
             if (! emit_barrier) return Err(tex::Error { tex::ErrorKind::Invalid });
             if (probe) probe->count(detail::GraphEvent::FirstTextureUse);
             index = Some(textures.len());
-            textures.push(RecordingTexture {
+            auto& tracked = native_states(storage);
+            textures.emplace_back(
                 texture,
                 SmallVec<tex::AccessState, 1>::from_slice(storage.states.as_slice()),
-                SmallVec<NativeAccess, 1>::from_slice(native_states(storage).states.as_slice()),
-                None() });
-            native_states(storage).recording_slot = *index;
+                SmallVec<NativeAccess, 1>::from_slice(tracked.states.as_slice()),
+                Option<usize> {});
+            tracked.recording_slot                = *index;
             storage.recording                     = identity;
             auto dependency = storage.last_use.valid() ? storage.last_use : storage.last_write;
             if (dependency.valid())
@@ -502,7 +521,7 @@ auto TextureRecording::record_access(const AccessUse& use, tex::TextureViewRef* 
                  source.queue_family != VK_QUEUE_FAMILY_IGNORED))
                 return Err(tex::Error { tex::ErrorKind::Unsupported });
         }
-    if (! handoff) entry.written |= tex::writes(use.access);
+    if (! handoff) entry.written |= write;
     auto&      device  = session.device().handle();
     const auto image   = native_image(native);
     const auto aspects = texture_aspects(texture.description().format);
@@ -564,7 +583,10 @@ auto TextureRecording::record_access(const AccessUse& use, tex::TextureViewRef* 
         if (probe) probe->count(detail::GraphEvent::RetainedView);
         entry.last_retained_view  = Some(views.len());
         entry.last_view_can_write = false;
-        views.push(owned_view ? rstd::move(*owned_view) : tex::TextureViewRef(use.view));
+        if (owned_view)
+            views.push(rstd::move(*owned_view));
+        else
+            views.emplace_back(use.view);
     } else if (probe)
         probe->count(detail::GraphEvent::ReusedView);
     entry.last_view_can_write |= write;
@@ -730,14 +752,19 @@ auto texture_recorded_in(tex::Submission& work, const DeviceSession& session,
     auto access = tex::BackendAccess::Lock(view.texture());
     return Ok(access->recording == recording.unwrap()->identity);
 }
-auto native_recording(tex::Submission& work, const DeviceSession& session)
-    -> Result<VkCommandBuffer, tex::Error> {
+auto detail::flushed_recording(tex::Submission& work, const DeviceSession& session)
+    -> Result<mut_ref<TextureRecording>, tex::Error> {
     auto recorder = texture_recording(work, session);
     if (recorder.is_err()) return Err(recorder.unwrap_err());
-    auto state   = recorder.unwrap();
-    auto flushed = state->FlushUploads();
+    auto flushed = (*recorder)->FlushUploads();
     if (flushed.is_err()) return Err(flushed.unwrap_err());
-    return Ok(state->command);
+    return recorder;
+}
+auto native_recording(tex::Submission& work, const DeviceSession& session)
+    -> Result<VkCommandBuffer, tex::Error> {
+    auto recorder = detail::flushed_recording(work, session);
+    if (recorder.is_err()) return Err(recorder.unwrap_err());
+    return Ok((*recorder)->command);
 }
 auto native_queue(tex::Submission& work, const DeviceSession& session)
     -> Result<QueueParameters, tex::Error> {
@@ -770,18 +797,21 @@ auto attach_prepared_texture_read(TextureRecording&                  recording,
                                   const Arc<TextureReadReservation>& reservation)
     -> Result<empty, tex::Error> {
     if (! reservation) return Err(tex::Error { tex::ErrorKind::Stale });
-    // The recorder owns the list; the texture lock protects reservation activity.
-    auto& attached = recording.prepared_reads;
-    bool  known {};
-    for (const auto& previous : attached)
-        if (Arc<TextureReadReservation>::ptr_eq(previous, reservation)) {
-            known = true;
-            break;
-        }
     auto lock = tex::BackendAccess::Lock(reservation->texture);
     if (! reservation->active.load(Ordering::Relaxed))
         return Err(tex::Error { tex::ErrorKind::Stale });
-    if (! known) attached.push(reservation.clone());
+    auto& last = reservation->attached_recording_;
+    if (last == recording.identity) return Ok(empty {});
+    // A cancelled or competing recording can also have seen this reservation.
+    auto& attached = recording.prepared_reads;
+    if (last)
+        for (const auto& previous : attached)
+            if (Arc<TextureReadReservation>::ptr_eq(previous, reservation)) {
+                last = recording.identity;
+                return Ok(empty {});
+            }
+    attached.push(reservation.clone());
+    last = recording.identity;
     return Ok(empty {});
 }
 auto attach_prepared_texture_read(tex::Submission& work, const DeviceSession& session,

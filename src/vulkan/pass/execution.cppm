@@ -224,6 +224,7 @@ class GraphBindingLayout {
     struct Data {
         GraphSerial              scope;
         Vec<GraphBindingVersion> versions;
+        bool                     mixed_access {};
     };
     rstd::sync::Arc<Data> data_;
     explicit GraphBindingLayout(Data data): data_(rstd::sync::Arc<Data>::make(rstd::move(data))) {}
@@ -233,6 +234,7 @@ public:
     GraphBindingLayout(GraphBindingLayout&&) = default;
     auto scope() const -> GraphSerial { return data_->scope; }
     auto versions() const -> slice<GraphBindingVersion> { return data_->versions.as_slice(); }
+    bool needs_write_propagation() const { return data_->mixed_access; }
     bool same_layout(const GraphBindingLayout& other) const {
         return rstd::sync::Arc<Data>::ptr_eq(data_, other.data_);
     }

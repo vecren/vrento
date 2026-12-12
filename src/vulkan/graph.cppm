@@ -17,6 +17,7 @@ struct GraphHostBufferBinding;
 class GraphTextureBinding;
 namespace detail
 {
+struct PassAccess;
 struct CompiledResourceUse {
     GraphIndex                 index;
     graph_texture::AccessState target;
@@ -78,16 +79,15 @@ class GraphBindings {
     };
     GraphBindingLayout layout_;
     Vec<Entry>         entries_;
+    usize              texture_slots_ {}, read_slots_ {};
 
     Option<resource_registry::PhysicalBindingLayout> physical_layout_;
     Vec<Option<usize>>                               physical_slots_;
     Option<resource_registry::PhysicalBindingKey>    unique_physical_;
 
     friend class TextureOutput;
-    friend auto record_pass_access(const DeviceSession&, const PassExecutionInfo&,
-                                   const GraphBindings&, graph_texture::Submission&,
-                                   Option<slice<detail::CompiledResourceUse>>)
-        -> Result<empty, GraphExecutionError>;
+    friend class PreparedGraphProgram;
+    friend struct detail::PassAccess;
     auto use_compiled(const DeviceSession&, graph_texture::Submission&, TextureRecording*&,
                       const PassResourceUse&, graph_texture::AccessState, PassId) const
         -> Result<empty, GraphExecutionError>;
@@ -121,6 +121,7 @@ class GraphTextureBinding {
     graph_texture::TextureViewRef view_;
     friend class GraphBindings;
 
+    auto info(bool revision) const -> GraphBindingInfo;
     auto range(const PassResourceUse& use) const -> graph_texture::Range;
     auto revision_matches(const PassResourceUse& use, const GraphBindingFrame& frame) const
         -> bool {
@@ -581,7 +582,7 @@ class PreparedGraphProgram {
                 progress->group_ready = true;
             }
             const auto& group = prepared_frame.groups[prepared_frame.groups.len() - usize(1)];
-            context.scope     = group.scope.clone();
+            if (group.scope && ! context.scope) context.scope = group.scope.clone();
             auto prepare      = detail::GraphProbe::span(probe, detail::GraphWork::PreparePass);
             auto prepared     = backends.prepare_at(routes[slot], pass, context);
             (void)prepare.finish();

@@ -107,15 +107,21 @@ auto GraphBindingLayout::from_graph(const fg::FrameGraph& graph) -> GraphBinding
     const auto& plan = graph.inspect();
     Data        data { .scope = graph.scope() };
     data.versions.reserve(graph.versions().len());
+    bool reads_only {}, writes {};
     for (usize i {}; i < graph.versions().len(); ++i) {
         auto version = graph.versions()[i].id;
         auto first   = plan.lifetimes[i].uses.first();
+        const auto& access  = plan.accesses[i];
+        const bool  used    = access.used();
+        writes |= access.written;
+        reads_only |= used && ! access.written;
         data.versions.push({ version,
                              graph.resource_slot(version.resource),
                              first ? graph.passes()[usize(**first)].id : PassId {},
-                             plan.accesses[i].used(),
-                             plan.accesses[i].written });
+                             used,
+                             access.written });
     }
+    data.mixed_access = reads_only && writes;
     return GraphBindingLayout(rstd::move(data));
 }
 
@@ -123,6 +129,7 @@ auto GraphBindingLayout::for_pass(GraphSerial scope, PassExecutionInfo& pass)
     -> GraphBindingLayout {
     Data                                           data { .scope = scope };
     HashMap<fg::ResourceVersion, GraphBindingSlot> lookup;
+    usize                                          writes {};
     for (auto& use : pass.uses) {
         fg::ResourceVersion version { use.resource, use.version };
         auto                found = lookup.get(version);
@@ -133,8 +140,13 @@ auto GraphBindingLayout::for_pass(GraphSerial scope, PassExecutionInfo& pass)
             (void)lookup.insert(version, use.binding);
             data.versions.push({ .version = version, .first_pass = pass.id, .used = true });
         }
-        data.versions[usize(use.binding.index)].written |= use.access == GraphAccess::Write;
+        auto& version_slot = data.versions[usize(use.binding.index)];
+        if (use.access == GraphAccess::Write && ! version_slot.written) {
+            version_slot.written = true;
+            ++writes;
+        }
     }
+    data.mixed_access = writes != usize() && writes != data.versions.len();
     if (pass.graphics) {
         Option<GraphAttachment>* attachments[] { &pass.graphics->color,
                                                  &pass.graphics->depth,

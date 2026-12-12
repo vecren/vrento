@@ -338,6 +338,8 @@ struct NativeWait {
 };
 auto dependency_wait(const DeviceSession& session, const tex::SubmissionToken& token,
                      tex::Stages stages) -> Result<NativeWait, tex::Error>;
+class GraphTextureBinding;
+class TextureRecording;
 struct TextureReadReservation {
     tex::TextureRef texture;
     Atomic<bool>    active { true };
@@ -346,6 +348,18 @@ struct TextureReadReservation {
     ~TextureReadReservation();
     void release_locked(tex::StorageAccess& storage) const;
     void release() const;
+
+private:
+    tex::Serial         revision_;
+    mutable tex::Serial attached_recording_ {};
+    friend class GraphTextureBinding;
+    friend auto attach_prepared_texture_read(TextureRecording&, const Arc<TextureReadReservation>&)
+        -> Result<empty, tex::Error>;
+    friend auto reserve_texture_read(const DeviceSession&, const tex::TextureViewRef&)
+        -> Result<Arc<TextureReadReservation>, tex::Error>;
+    static auto reserve(const DeviceSession& session, const tex::TextureViewRef& view,
+                        const NativeTexture* native)
+        -> Result<Arc<TextureReadReservation>, tex::Error>;
 };
 auto reserve_texture_read(const DeviceSession& session, const tex::TextureViewRef& view)
     -> Result<Arc<TextureReadReservation>, tex::Error>;
@@ -397,6 +411,8 @@ struct NativeSubmissionParticipant {
 class GraphBindings;
 class TextureRecording {
     friend class GraphBindings;
+    friend class PreparedGraphProgram;
+    void reserve_graph(usize texture_slots, usize read_slots);
     struct AccessUse {
         const tex::TextureViewRef& view;
         tex::Access                access;
@@ -610,6 +626,12 @@ auto recordSurfaceFinalState(tex::Submission& work, const DeviceSession& session
 auto recordRelease(tex::Submission& work, const DeviceSession& session,
                    const FrameSurfaceLease& lease) -> Result<empty, tex::Error>;
 } // namespace vrento::vulkan
+
+namespace vrento::vulkan::detail
+{
+auto flushed_recording(tex::Submission& work, const DeviceSession& session)
+    -> Result<mut_ref<TextureRecording>, tex::Error>;
+}
 
 export namespace rstd
 {

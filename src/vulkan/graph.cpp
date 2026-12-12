@@ -125,7 +125,9 @@ auto GraphTextureBinding::Release(graph_texture::Submission& work, rstd::uint32_
     return Ok(empty {});
 }
 
-auto GraphTextureBinding::Info() const -> GraphBindingInfo {
+auto GraphTextureBinding::Info() const -> GraphBindingInfo { return info(true); }
+
+auto GraphTextureBinding::info(bool revision) const -> GraphBindingInfo {
     if (! view_.valid()) return { GraphResourceKind::Texture, {} };
     const auto& range = view_.description().range;
     return { GraphResourceKind::Texture,
@@ -135,7 +137,7 @@ auto GraphTextureBinding::Info() const -> GraphBindingInfo {
              range.layer_count,
              graph_texture::aspect_mask(
                  graph_texture::attachment_aspect(view_.texture().description(), range.aspect)),
-             view_.texture().content_revision() };
+             revision ? view_.texture().content_revision() : 0 };
 }
 
 auto GraphTextureBinding::Use(graph_texture::Submission& work, const PassResourceUse& use,
@@ -414,8 +416,10 @@ auto GraphBindings::freeze(
                                              : GraphExecutionCause::Reason(GraphFailure::Closed) });
     auto                                       versions = layout_.versions();
     Vec<resource_registry::PhysicalBindingKey> temporary;
-    auto&                                      physical = cached ? cached->keys_ : temporary;
-    bool reuse_slots = cached && cached->layout_ && matches(*cached->layout_);
+    const bool                                 mixed = layout_.needs_write_propagation();
+    if (! mixed) cached = nullptr;
+    auto& physical    = cached ? cached->keys_ : temporary;
+    bool  reuse_slots = cached && cached->layout_ && matches(*cached->layout_);
     if (cached) {
         if (! reuse_slots) {
             cached->layout_ = None();
@@ -423,7 +427,7 @@ auto GraphBindings::freeze(
                 return resource_registry::PhysicalBindingKey {};
             });
         }
-    } else {
+    } else if (mixed) {
         physical.reserve(versions.len());
     }
     for (usize i {}; i < versions.len(); ++i) {
@@ -431,29 +435,36 @@ auto GraphBindings::freeze(
         auto&       entry   = entries[i].binding;
         if (! version.used) {
             entry = None();
-            if (! cached) physical.push({});
+            if (mixed && ! cached) physical.push({});
             continue;
         }
         const auto id = version.version.resource;
         if (! entry)
             return Err(
                 GraphExecutionError { GraphExecutionStage::Binding, version.first_pass, id });
-        auto info = (*entry)->Info();
+        auto        binding  = (*entry).deref();
+        const auto* resource = resources.is_empty() ? nullptr : &resources[usize(version.resource)];
+        const bool  check_revision =
+            resource && resource->check_revision && version.version.version == 0;
+        auto* texture      = resource && resource->kind == GraphResourceKind::Buffer
+                                 ? nullptr
+                                 : detail::builtin_texture_binding(binding);
+        entries[i].texture = texture;
+        auto info          = texture ? texture->info(check_revision) : binding->Info();
         if (info.identity.device != session.epoch() || info.identity.epoch != session.epoch())
             return Err(GraphExecutionError { GraphExecutionStage::Device, version.first_pass, id });
-        if (! resources.is_empty()) {
-            const auto& resource = resources[usize(version.resource)];
-            if ((resource.check_revision && version.version.version == 0 &&
-                 resource.content_revision != info.content_revision) ||
-                info.kind != resource.kind ||
-                (info.kind == GraphResourceKind::Buffer && resource.bytes > info.bytes) ||
+        if (resource) {
+            if ((check_revision && resource->content_revision != info.content_revision) ||
+                info.kind != resource->kind ||
+                (info.kind == GraphResourceKind::Buffer && resource->bytes > info.bytes) ||
                 (info.kind == GraphResourceKind::Texture &&
-                 (resource.mip_levels > info.mip_levels || resource.layers > info.layers ||
-                  (resource.aspects & ~info.aspects))))
+                 (resource->mip_levels > info.mip_levels || resource->layers > info.layers ||
+                  (resource->aspects & ~info.aspects))))
                 return Err(
                     GraphExecutionError { GraphExecutionStage::Binding, version.first_pass, id });
         }
-        auto key = physical_key((*entry).deref(), info, version.written);
+        if (! mixed) continue;
+        auto key = physical_key(binding, info, version.written);
         if (cached) {
             if (reuse_slots && key != physical[i]) {
                 // A failed freeze may leave only a prefix updated.
@@ -468,7 +479,7 @@ auto GraphBindings::freeze(
     (void)validate.finish();
     auto      classify = detail::GraphProbe::span(probe, detail::GraphWork::ClassifyAliases);
     Vec<bool> local_written;
-    if (! reuse_slots) {
+    if (mixed && ! reuse_slots) {
         auto written = physical_writes(physical.as_slice());
         if (cached) {
             cached->layout_  = Some(GraphBindingLayout(layout_));
@@ -483,15 +494,20 @@ auto GraphBindings::freeze(
     const auto written = cached ? cached->written_.as_slice() : local_written.as_slice();
     (void)classify.finish();
     auto freeze = detail::GraphProbe::span(probe, detail::GraphWork::FreezeBindings);
+    texture_slots_ = read_slots_ = usize();
     for (usize i {}; i < entries.len(); ++i) {
         auto& entry = entries[i].binding;
         if (! entry) continue;
         if (probe) probe->count(detail::GraphEvent::FrozenSlots);
         const auto& version = versions[i];
-        bool        read_only =
-            (resources.is_empty() || resources[usize(version.resource)].imported) && ! written[i];
+        bool  read_only     = ! (mixed ? written[i] : version.written) &&
+                              (resources.is_empty() || resources[usize(version.resource)].imported);
+        auto& slot          = entries[i];
         if (read_only && work) {
-            if (auto view = (*entry)->Texture()) {
+            Option<graph_texture::TextureViewRef> owned;
+            if (! slot.texture) owned = (*entry)->Texture();
+            const auto* view = slot.texture ? &slot.texture->view_ : (owned ? &*owned : nullptr);
+            if (view) {
                 auto recorded = texture_recorded_in(*work, session, *view);
                 if (recorded.is_err())
                     return Err(GraphExecutionError {
@@ -502,20 +518,22 @@ auto GraphBindings::freeze(
                 read_only = ! recorded.unwrap();
             }
         }
-        auto frozen = (*entry)->Freeze(read_only, entries[i].frame);
+        auto frozen = (*entry)->Freeze(read_only, slot.frame);
         if (frozen.is_err()) {
             auto error     = frozen.unwrap_err();
             error.resource = version.version.resource;
             if (! error.pass.value) error.pass = version.first_pass;
             return Err(rstd::move(error));
         }
-        auto& selected = entries[i].texture;
         if (frozen->is_some()) {
-            entry    = frozen.unwrap();
-            selected = nullptr;
-        } else {
-            selected = entries[i].frame.native_ ? detail::builtin_texture_binding((*entry).deref())
-                                                : nullptr;
+            entry        = frozen.unwrap();
+            slot.texture = nullptr;
+        } else if (! slot.frame.native_) {
+            slot.texture = nullptr;
+        }
+        if (slot.texture) {
+            ++texture_slots_;
+            if (slot.frame.reservation_) ++read_slots_;
         }
     }
     physical_layout_ = None();
@@ -679,13 +697,17 @@ auto PreparedGraphProgram::record(graph_texture::Submission& work) const
             {},
             {},
             vrento::vulkan::GraphExecutionCause::Native(VK_ERROR_DEVICE_LOST) });
-    auto recording = native_recording(work, data_->session);
+    auto recording = detail::flushed_recording(work, data_->session);
     if (recording.is_err())
         return Err(GraphExecutionError {
             GraphExecutionStage::Record,
             {},
             {},
             vrento::vulkan::GraphExecutionCause::Texture(recording.unwrap_err()) });
+    const auto& bindings = data_->bindings;
+    (*recording)
+        ->reserve_graph(rstd::cmp::min(bindings.texture_slots_, data_->graph.resources().len()),
+                        bindings.read_slots_);
     // Hold the whole execution snapshot even if a later recorder fails.
     work.retain(data_.clone());
     usize first {};
@@ -764,10 +786,16 @@ auto GraphBindings::use_compiled(const DeviceSession& session, graph_texture::Su
     return Ok(empty {});
 }
 
-auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& pass,
-                        const GraphBindings& bindings, graph_texture::Submission& work,
-                        Option<slice<detail::CompiledResourceUse>> order)
-    -> Result<empty, GraphExecutionError> {
+struct detail::PassAccess {
+    static auto record(const DeviceSession&, const PassExecutionInfo&, const GraphBindings&,
+                       graph_texture::Submission&, Option<slice<CompiledResourceUse>>,
+                       TextureRecording*) -> Result<empty, GraphExecutionError>;
+};
+
+auto detail::PassAccess::record(const DeviceSession& session, const PassExecutionInfo& pass,
+                                const GraphBindings& bindings, graph_texture::Submission& work,
+                                Option<slice<CompiledResourceUse>> order,
+                                TextureRecording* recorder) -> Result<empty, GraphExecutionError> {
     auto* probe       = detail::GraphProbe::current();
     auto  access      = detail::GraphProbe::span(probe, detail::GraphWork::PassAccess);
     auto  observe_use = [&] {
@@ -775,7 +803,6 @@ auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& p
         return detail::GraphProbe::span(probe, detail::GraphWork::BindingUse);
     };
     if (order) {
-        TextureRecording* recorder {};
         for (const auto& compiled : *order) {
             auto binding_use = observe_use();
             auto used        = bindings.use_compiled(session,
@@ -798,6 +825,13 @@ auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& p
     return Ok(empty {});
 }
 
+auto record_pass_access(const DeviceSession& session, const PassExecutionInfo& pass,
+                        const GraphBindings& bindings, graph_texture::Submission& work,
+                        Option<slice<detail::CompiledResourceUse>> order)
+    -> Result<empty, GraphExecutionError> {
+    return detail::PassAccess::record(session, pass, bindings, work, order, nullptr);
+}
+
 auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo& pass,
                           const GraphBindings&                                       bindings,
                           const rstd::sync::Arc<dyn<VulkanPass>>&                    prepared,
@@ -811,14 +845,16 @@ auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo&
         work.discard();
         return Err(rstd::move(error));
     };
-    auto recording = native_recording(work, session);
+    auto recording = detail::flushed_recording(work, session);
     if (recording.is_err())
         return fail(GraphExecutionError {
             GraphExecutionStage::Record,
             {},
             {},
             vrento::vulkan::GraphExecutionCause::Texture(recording.unwrap_err()) });
-    auto queue = native_queue(work, session).unwrap();
+    auto&       recorder = **recording;
+    const auto  command  = recorder.command;
+    const auto& queue    = recorder.signal->queue;
     if ((pass.queue.capability == QueueClass::Graphics &&
          ! (queue.flags & VK_QUEUE_GRAPHICS_BIT)) ||
         (pass.queue.capability == QueueClass::Compute && ! (queue.flags & VK_QUEUE_COMPUTE_BIT)) ||
@@ -826,7 +862,8 @@ auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo&
          ! (queue.flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT))))
         return fail(GraphExecutionError { GraphExecutionStage::Unsupported });
     if (access) {
-        auto accessed = record_pass_access(session, pass, bindings, work, access_order);
+        auto accessed =
+            detail::PassAccess::record(session, pass, bindings, work, access_order, &recorder);
         if (accessed.is_err()) return fail(accessed.unwrap_err());
     }
     GraphRecordContext context { session, bindings, pass, work, scope.clone() };
@@ -839,15 +876,15 @@ auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo&
         begin.renderArea      = info.area;
         begin.clearValueCount = info.clear_count;
         begin.pClearValues    = info.clear.data();
-        dispatch.vkCmdBeginRenderPass(recording.unwrap(), &begin, VK_SUBPASS_CONTENTS_INLINE);
+        dispatch.vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport viewport { float(info.area.offset.x),
                               float(info.area.offset.y),
                               float(info.area.extent.width),
                               float(info.area.extent.height),
                               0,
                               1 };
-        dispatch.vkCmdSetViewport(recording.unwrap(), 0, 1, &viewport);
-        dispatch.vkCmdSetScissor(recording.unwrap(), 0, 1, &info.area);
+        dispatch.vkCmdSetViewport(command, 0, 1, &viewport);
+        dispatch.vkCmdSetScissor(command, 0, 1, &info.area);
     }
     if (scope && ! enter) {
         auto       info = (*scope)->Info();
@@ -857,13 +894,13 @@ auto record_prepared_pass(const DeviceSession& session, const PassExecutionInfo&
                               float(info.area.extent.height),
                               0,
                               1 };
-        dispatch.vkCmdSetViewport(recording.unwrap(), 0, 1, &viewport);
-        dispatch.vkCmdSetScissor(recording.unwrap(), 0, 1, &info.area);
+        dispatch.vkCmdSetViewport(command, 0, 1, &viewport);
+        dispatch.vkCmdSetScissor(command, 0, 1, &info.area);
     }
     if (counters) (*counters)->record();
     auto recorded = prepared->Record(context);
     if (counters && recorded.is_err()) (*counters)->record_failed();
-    if (scope && (leave || recorded.is_err())) dispatch.vkCmdEndRenderPass(recording.unwrap());
+    if (scope && (leave || recorded.is_err())) dispatch.vkCmdEndRenderPass(command);
     if (recorded.is_err()) return fail(recorded.unwrap_err());
     if (pass.graphics && leave) {
         const Option<GraphAttachment>* attachments[] { &pass.graphics->color,
@@ -935,8 +972,7 @@ auto merge_graphics(const PassExecutionInfo& previous, const PassExecutionInfo& 
 
 auto GraphTextureBinding::Freeze(bool read_only, GraphBindingFrame& frame) const
     -> Result<empty, GraphExecutionError> {
-    frame.revision_ = Some(view_.valid() ? view_.texture().content_revision() : 0);
-    frame.native_   = nullptr;
+    frame.native_ = nullptr;
     if (view_.valid()) {
         auto native = rstd::any::downcast_ref<NativeTexture>(
             graph_texture::BackendAccess::Storage(view_.texture())->backing.deref());
@@ -944,16 +980,20 @@ auto GraphTextureBinding::Freeze(bool read_only, GraphBindingFrame& frame) const
     }
     if (read_only) {
         if (! frame.native_) return Err(GraphExecutionError { GraphExecutionStage::Device });
-        auto reserved = reserve_texture_read(frame.native_->session, view_);
+        auto reserved =
+            TextureReadReservation::reserve(frame.native_->session, view_, frame.native_);
         if (reserved.is_err())
             return Err(GraphExecutionError {
                 GraphExecutionStage::Binding,
                 {},
                 {},
                 vrento::vulkan::GraphExecutionCause::Texture(reserved.unwrap_err()) });
+        frame.revision_    = Some(graph_texture::Serial((*reserved)->revision_));
         frame.reservation_ = Some(rstd::move(reserved).unwrap());
-    } else
+    } else {
+        frame.revision_    = Some(view_.valid() ? view_.texture().content_revision() : 0);
         frame.reservation_ = None();
+    }
     return Ok(empty {});
 }
 } // namespace vrento::vulkan
