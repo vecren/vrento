@@ -1,9 +1,6 @@
 module;
 
 #include <rstd/macro.hpp>
-#include <vulkan/vulkan_core.h>
-
-#include "vvk/macros.hpp"
 
 module vrento;
 

@@ -1,12 +1,6 @@
 module;
 
 #include <rstd/macro.hpp>
-#include "vvk/macros.hpp"
-
-#if __is_target_os(macos)
-#    include <vulkan/vulkan.h>
-#    include <vulkan/vulkan_metal.h>
-#endif
 
 module vrento;
 
@@ -38,17 +32,16 @@ constexpr rstd::array<Extension, 1> base_inst_exts { debug_utils };
 namespace
 {
 
-VkBool32 DebugUtilsMessengerCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
-                                     VkDebugUtilsMessageTypeFlagsEXT /*messageType*/,
-                                     const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
-                                     void* /*pUserData*/) {
-    if (messageSeverity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-        rstd_error("Vulkan: {}", pCallbackData->pMessage);
-    } else if (messageSeverity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-        rstd_warn("Vulkan: {}", pCallbackData->pMessage);
+constexpr PFN_vkDebugUtilsMessengerCallbackEXT DebugUtilsMessengerCallback =
+    [](VkDebugUtilsMessageSeverityFlagBitsEXT      severity, VkDebugUtilsMessageTypeFlagsEXT,
+       const VkDebugUtilsMessengerCallbackDataEXT* data, void*) -> VkBool32 {
+    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        rstd_error("Vulkan: {}", data->pMessage);
+    } else if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+        rstd_warn("Vulkan: {}", data->pMessage);
     }
     return VK_FALSE;
-}
+};
 
 auto SetupDebugCallback(const vvk::Instance& instance) -> vvk::DebugUtilsMessenger {
     VkDebugUtilsMessengerCreateInfoEXT info {

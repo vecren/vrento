@@ -1,7 +1,3 @@
-module;
-
-#include <vulkan/vulkan_core.h>
-
 export module vrento:resource_registry.resource_key;
 import rstd;
 import :resource;

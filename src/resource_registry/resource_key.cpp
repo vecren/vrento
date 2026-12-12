@@ -1,7 +1,3 @@
-module;
-
-#include <vulkan/vulkan_core.h>
-
 module vrento;
 import :resource_registry.resource_key;
 import :types.shader;

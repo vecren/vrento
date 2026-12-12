@@ -1,6 +1,3 @@
-module;
-#include <vulkan/vk_platform.h>
-
 module vrento;
 import :vulkan.device_session;
 import :vulkan.memory_usage;
@@ -42,13 +39,6 @@ struct DeviceSession::State {
     explicit State(SharedAllocator graphics_allocator): graphics(rstd::move(graphics_allocator)) {}
     ~State() {
         if (device.handle()) (void)device.handle().WaitIdle();
-    }
-    static VKAPI_ATTR VkBool32 VKAPI_CALL
-    validation(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
-               const VkDebugUtilsMessengerCallbackDataEXT*, void* user) {
-        if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
-            static_cast<State*>(user)->errors.fetch_add(u32(1), Ordering::Relaxed);
-        return VK_FALSE;
     }
 };
 
@@ -121,10 +111,17 @@ auto DeviceSession::create(DeviceSessionOptions                        options,
         VkDebugUtilsMessengerCreateInfoEXT info {
             VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT
         };
-        info.messageSeverity              = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-        info.messageType                  = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                                            VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
-        info.pfnUserCallback              = State::validation;
+        info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                               VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
+        info.pfnUserCallback = [](VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                  VkDebugUtilsMessageTypeFlagsEXT,
+                                  const VkDebugUtilsMessengerCallbackDataEXT*,
+                                  void* user) -> VkBool32 {
+            if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+                static_cast<State*>(user)->errors.fetch_add(u32(1), Ordering::Relaxed);
+            return VK_FALSE;
+        };
         info.pUserData                    = &*state;
         const auto&              instance = state->instance.inst();
         VkDebugUtilsMessengerEXT handle {};
