@@ -9,7 +9,7 @@ export namespace vrento
 
 // Node exposes NodeState() for mutable and const access; Matrix supplies Identity() and parent *
 // local composition. Relationships and matrix updates are confined to the owning scene thread.
-template<typename Node, typename Matrix>
+template<typename Node, typename Matrix, typename ChildHandle = Arc<Node>>
 class NodeState {
 public:
     explicit NodeState(Node& self): m_self(rstd::addressof(self)) {}
@@ -28,14 +28,14 @@ public:
         for (auto& child : m_children) child->NodeState().m_owner = nullptr;
     }
 
-    Node*                 Parent() const { return m_parent; }
-    Node*                 Owner() const { return m_owner; }
-    const Vec<Arc<Node>>& Children() const { return m_children; }
-    const Matrix&         LocalMatrix() const { return m_local; }
-    const Matrix&         WorldMatrix() const { return m_world; }
-    u64                   WorldRevision() const { return m_revision; }
-    bool                  Visible() const { return m_visible; }
-    void                  SetVisible(bool value) { m_visible = value; }
+    Node*                   Parent() const { return m_parent; }
+    Node*                   Owner() const { return m_owner; }
+    const Vec<ChildHandle>& Children() const { return m_children; }
+    const Matrix&           LocalMatrix() const { return m_local; }
+    const Matrix&           WorldMatrix() const { return m_world; }
+    u64                     WorldRevision() const { return m_revision; }
+    bool                    Visible() const { return m_visible; }
+    void                    SetVisible(bool value) { m_visible = value; }
 
     void SetLocalMatrix(Matrix matrix) {
         m_local = rstd::move(matrix);
@@ -57,7 +57,7 @@ public:
 
     bool SetTransformParent(Node* parent) { return set_transform_parent(parent); }
 
-    bool AppendChild(Arc<Node> child) {
+    bool AppendChild(ChildHandle child) {
         const auto& state = child->NodeState();
         if (! state.CanParent(m_self)) return false;
         for (auto* ancestor = m_self; ancestor; ancestor = ancestor->NodeState().m_owner)
@@ -82,7 +82,7 @@ public:
         state.m_owner     = nullptr;
         if (state.m_parent == m_self) state.set_transform_parent(nullptr);
         const auto* pointer = rstd::addressof(child);
-        m_children.retain([pointer](const Arc<Node>& item) {
+        m_children.retain([pointer](const ChildHandle& item) {
             return &*item != pointer;
         });
         return true;
@@ -141,15 +141,15 @@ private:
         for (auto* dependent : m_dependents) dependent->NodeState().Invalidate();
     }
 
-    Node*          m_self;
-    mutable Node*  m_parent { nullptr };
-    mutable Node*  m_owner { nullptr };
-    Vec<Arc<Node>> m_children;
-    Vec<Node*>     m_dependents;
-    Matrix         m_local { Matrix::Identity() };
-    Matrix         m_world { Matrix::Identity() };
-    u64            m_revision {};
-    mutable bool   m_dirty { true };
-    bool           m_visible { true };
+    Node*            m_self;
+    mutable Node*    m_parent { nullptr };
+    mutable Node*    m_owner { nullptr };
+    Vec<ChildHandle> m_children;
+    Vec<Node*>       m_dependents;
+    Matrix           m_local { Matrix::Identity() };
+    Matrix           m_world { Matrix::Identity() };
+    u64              m_revision {};
+    mutable bool     m_dirty { true };
+    bool             m_visible { true };
 };
 } // namespace vrento
