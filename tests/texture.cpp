@@ -324,7 +324,8 @@ TEST(Texture, SamplerAnisotropy) {
 }
 
 TEST(Texture, MetadataAndContentDescriptionsAgree) {
-    for (auto kind : array<ImageKind, 2> { ImageKind::Pixels, ImageKind::Video }) {
+    for (auto kind :
+         array<ImageKind, 3> { ImageKind::Pixels, ImageKind::Video, ImageKind::Dynamic }) {
         Image image;
         image.header = { .kind = kind, .format = TextureFormat::BC3 };
         Vec<ImageSlotDescription> slots;

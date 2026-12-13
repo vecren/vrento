@@ -11,7 +11,8 @@ export namespace vrento
 enum class ImageKind
 {
     Pixels,
-    Video
+    Video,
+    Dynamic
 };
 
 class ImageDataPtr {
@@ -84,9 +85,16 @@ struct Image {
         explicit operator bool() const { return width > 0 && height > 0 && ! mipmaps.is_empty(); }
     };
 
-    ImageHeader header;
-    Vec<Slot>   slots;
-    String      key;
+    ImageHeader                      header;
+    Vec<Slot>                        slots;
+    String                           key;
+    Option<Box<dyn<rstd::any::Any>>> producer_source;
+
+    template<typename T>
+    auto ProducerSource() const [[clang::lifetimebound]] -> Option<ref<T>> {
+        if (! producer_source) return None();
+        return rstd::any::downcast_ref<T>(producer_source->deref());
+    }
 };
 
 } // namespace vrento

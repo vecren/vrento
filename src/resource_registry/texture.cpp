@@ -234,11 +234,13 @@ auto RegistryTextureContext::DrainProducers(u64 timeout) -> Result<empty, resour
 auto RegistryTextureContext::CreateImportedTexture(Arc<Image>                      image,
                                                    Option<Arc<dyn<VideoPlayback>>> playback)
     -> Result<PreparedImageAllocation, resource::ResourceError> {
-    if (image->header.kind == ImageKind::Video) {
+    if (image->header.kind != ImageKind::Pixels) {
         if (! m_producers)
             return Err(resource::ResourceError {
                 resource::ResourceErrorKind::Unsupported,
-                rstd::format("video texture requires a texture producer factory") });
+                rstd::format("{} texture requires a texture producer factory",
+                             image->header.kind == ImageKind::Video ? "video"_str
+                                                                    : "dynamic"_str) });
         auto window = MakeRoom();
         if (window.is_err())
             return Failure("texture upload window failed", Some(window.unwrap_err()));

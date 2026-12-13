@@ -1077,6 +1077,7 @@ namespace vrento_test::producers
 struct CallCounts {
     int  creates {}, pumps {}, clears {}, drains {}, released {};
     bool fail_drain {};
+    u32  received_source {};
     u64  timeout;
 };
 using Calls = rstd::sync::Mutex<CallCounts>;
@@ -1105,10 +1106,12 @@ struct Impl<registry::TextureProducer, vrento_test::producers::Producer>
 template<>
 struct Impl<registry::TextureProducerFactory, vrento_test::producers::Factory>
     : ImplBase<vrento_test::producers::Factory> {
-    auto Create(vk::TextureContext& context, Arc<vrento::Image>,
+    auto Create(vk::TextureContext& context, Arc<vrento::Image> image,
                 Option<Arc<dyn<vrento::VideoPlayback>>>) const
         -> Result<registry::ProducedTexture, vrento::resource::ResourceError> {
         ++self().calls->lock().unwrap()->creates;
+        if (auto source = image->ProducerSource<u32>())
+            self().calls->lock().unwrap()->received_source = **source;
         tex::TextureDesc desc;
         desc.extent                       = { 2, 2 };
         desc.usage                        = tex::Usage::Sampled;
@@ -1188,6 +1191,29 @@ TEST(TextureProducerFactory, AllocationRetainsProducerAcrossClearAndReset) {
     EXPECT_EQ(calls->lock().unwrap()->released, 0);
     prepared.allocation.reset();
     EXPECT_EQ(calls->lock().unwrap()->released, 1);
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+TEST(TextureProducerFactory, DynamicImagePassesTypedSourceToFactory) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto calls   = Arc<Calls>::make();
+    registry::RegistryTextureContext textures(vk::TextureContext::create(session).unwrap());
+    auto                             image = Arc<vrento::Image>::make();
+    EXPECT_TRUE(image->ProducerSource<u32>().is_none());
+    {
+        auto value             = image.get_mut().unwrap();
+        value->header.kind     = vrento::ImageKind::Dynamic;
+        value->producer_source = Some(Box<dyn<rstd::any::Any>>::make(u32(42)));
+    }
+    EXPECT_TRUE(image->ProducerSource<String>().is_none());
+    EXPECT_FALSE(textures.TryPrepareImage(image.clone()).unwrap());
+    auto missing = textures.CreateImportedTexture(image.clone(), None());
+    ASSERT_TRUE(missing.is_err());
+    EXPECT_EQ(missing.unwrap_err().kind, vrento::resource::ResourceErrorKind::Unsupported);
+    textures.SetProducerFactory(MakeFactory(calls)).unwrap();
+    auto prepared = textures.CreateImportedTexture(rstd::move(image), None()).unwrap();
+    EXPECT_EQ(calls->lock().unwrap()->received_source, u32(42));
+    prepared.allocation->Pump(textures.Context(), 0.1).unwrap();
+    EXPECT_EQ(calls->lock().unwrap()->pumps, 1);
     EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(TextureProducerFactory, DrainPreservesOwnedDiagnostic) {
