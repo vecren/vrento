@@ -583,8 +583,8 @@ class PreparedGraphProgram {
             }
             const auto& group = prepared_frame.groups[prepared_frame.groups.len() - usize(1)];
             if (group.scope && ! context.scope) context.scope = group.scope.clone();
-            auto prepare      = detail::GraphProbe::span(probe, detail::GraphWork::PreparePass);
-            auto prepared     = backends.prepare_at(routes[slot], pass, context);
+            auto prepare  = detail::GraphProbe::span(probe, detail::GraphWork::PreparePass);
+            auto prepared = backends.prepare_at(routes[slot], pass, context);
             (void)prepare.finish();
             if (prepared.is_err()) {
                 auto error = prepared.unwrap_err();

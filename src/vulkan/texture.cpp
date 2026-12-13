@@ -479,15 +479,15 @@ auto TextureRecording::record_access(const AccessUse& use, tex::TextureViewRef* 
         if (! index) {
             if (! emit_barrier) return Err(tex::Error { tex::ErrorKind::Invalid });
             if (probe) probe->count(detail::GraphEvent::FirstTextureUse);
-            index = Some(textures.len());
+            index         = Some(textures.len());
             auto& tracked = native_states(storage);
             textures.emplace_back(
                 texture,
                 SmallVec<tex::AccessState, 1>::from_slice(storage.states.as_slice()),
                 SmallVec<NativeAccess, 1>::from_slice(tracked.states.as_slice()),
                 Option<usize> {});
-            tracked.recording_slot                = *index;
-            storage.recording                     = identity;
+            tracked.recording_slot = *index;
+            storage.recording      = identity;
             auto dependency = storage.last_use.valid() ? storage.last_use : storage.last_write;
             if (dependency.valid())
                 dependencies.push(RecordingDependency { rstd::move(dependency), tex::Stages::All });

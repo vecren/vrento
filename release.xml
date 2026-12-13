@@ -1,2 +1,11 @@
+<release version="0.1.1" date="2026-12-13">
+  <description>
+    <ul>
+      <li>Pass dynamic image sources to TextureProducerFactory and expose them through Image::ProducerSource.</li>
+      <li>Skip redundant resource alias checks in GraphBindings and reuse TextureRecording state.</li>
+      <li>Use Vulkan types, constants and debug callbacks exported by vvk.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.0" date="2026-12-11">
 </release>

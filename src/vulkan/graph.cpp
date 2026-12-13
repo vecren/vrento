@@ -493,7 +493,7 @@ auto GraphBindings::freeze(
                                  : detail::GraphEvent::PhysicalSlotsMiss);
     const auto written = cached ? cached->written_.as_slice() : local_written.as_slice();
     (void)classify.finish();
-    auto freeze = detail::GraphProbe::span(probe, detail::GraphWork::FreezeBindings);
+    auto freeze    = detail::GraphProbe::span(probe, detail::GraphWork::FreezeBindings);
     texture_slots_ = read_slots_ = usize();
     for (usize i {}; i < entries.len(); ++i) {
         auto& entry = entries[i].binding;

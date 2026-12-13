@@ -109,8 +109,8 @@ auto GraphBindingLayout::from_graph(const fg::FrameGraph& graph) -> GraphBinding
     data.versions.reserve(graph.versions().len());
     bool reads_only {}, writes {};
     for (usize i {}; i < graph.versions().len(); ++i) {
-        auto version = graph.versions()[i].id;
-        auto first   = plan.lifetimes[i].uses.first();
+        auto        version = graph.versions()[i].id;
+        auto        first   = plan.lifetimes[i].uses.first();
         const auto& access  = plan.accesses[i];
         const bool  used    = access.used();
         writes |= access.written;
