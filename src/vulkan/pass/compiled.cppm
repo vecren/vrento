@@ -11,40 +11,13 @@ using rstd::sync::Arc;
 export namespace vrento::vulkan
 {
 template<typename T>
-inline auto try_vulkan_pass(ref<dyn<VulkanPass>> pass) -> Option<ref<T>> {
-    if (pass.concrete_type_id() != rstd::any::TypeId::of<T>()) return None();
-    return Some(ref<T>::from_raw_parts(static_cast<const T*>(pass.as_raw_ptr())));
+inline auto try_vulkan_pass(ref<dyn<VulkanPass>> value) -> Option<ref<T>> {
+    return pass::try_pass<PassTypes, T>(value);
 }
 template<typename T>
-struct BoundVulkanPass {
-    Arc<dyn<VulkanPass>>       pass;
-    Arc<typename T::FrameData> data;
-    auto                       Prepare(const GraphPrepareContext& context) const
-        -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
-        auto concrete = try_vulkan_pass<T>(pass.as_ptr().as_ptr().as_ref());
-        if (! concrete) return Err(GraphExecutionError { GraphExecutionStage::Schema });
-        return (*concrete)->Instantiate(context, data.clone());
-    }
-};
-struct PassBindingOwner {};
-class PassFrameBinding {
-    Arc<PassBindingOwner> owner_;
-    usize                 slot_;
-    PassId                id_;
-    GraphSerial           revision_;
-    Arc<dyn<VulkanPass>>  pass_, binding_;
-    friend class CompiledGraph;
-    friend class CompiledPass;
-    friend struct NativeFrameBackend;
-    friend struct StandaloneFrameBackend;
-    PassFrameBinding(Arc<PassBindingOwner> owner, usize slot, PassId id, GraphSerial revision,
-                     Arc<dyn<VulkanPass>> pass, Arc<dyn<VulkanPass>> binding);
-
-public:
-    auto id() const -> PassId { return id_; }
-    auto revision() const -> GraphSerial { return revision_; }
-    auto clone() const -> PassFrameBinding;
-};
+using BoundVulkanPass = pass::BoundPass<PassTypes, T>;
+using PassBindingOwner = pass::BindingOwner;
+using PassFrameBinding = pass::FrameBinding<PassTypes>;
 
 class CompiledPass {
     struct Data {
@@ -73,17 +46,10 @@ public:
     template<typename T>
     auto frame(PassId id, GraphSerial revision, typename T::FrameData input) const
         -> Result<PassFrameBinding, GraphExecutionError> {
-        if (data_->description.execution().id != id || data_->description.revision() != revision ||
-            ! try_vulkan_pass<T>(data_->native.as_ptr().as_ptr().as_ref()))
+        if (data_->description.execution().id != id || data_->description.revision() != revision)
             return Err(GraphExecutionError { GraphExecutionStage::Schema, id });
-        auto binding = Arc<dyn<VulkanPass>>::make(BoundVulkanPass<T> {
-            data_->native.clone(), Arc<typename T::FrameData>::make(rstd::move(input)) });
-        return Ok(PassFrameBinding(data_->identity.clone(),
-                                   usize(),
-                                   id,
-                                   revision,
-                                   data_->native.clone(),
-                                   rstd::move(binding)));
+        return PassFrameBinding::create<T>(
+            data_->identity, usize(), id, revision, data_->native, rstd::move(input));
     }
     auto binding_layout() const -> const GraphBindingLayout& { return data_->layout; }
     auto make_bindings() const -> GraphBindings;
@@ -139,17 +105,10 @@ public:
             return Err(GraphExecutionError { GraphExecutionStage::Schema, id });
         auto        index = data_->dispatch->routes[usize(slot)];
         const auto& entry = data_->entries[index];
-        if (entry.revision != revision ||
-            ! try_vulkan_pass<T>(entry.native.as_ptr().as_ptr().as_ref()))
+        if (entry.revision != revision)
             return Err(GraphExecutionError { GraphExecutionStage::Schema, id });
-        auto binding = Arc<dyn<VulkanPass>>::make(BoundVulkanPass<T> {
-            entry.native.clone(), Arc<typename T::FrameData>::make(rstd::move(input)) });
-        return Ok(PassFrameBinding(data_->identity.clone(),
-                                   index,
-                                   id,
-                                   revision,
-                                   entry.native.clone(),
-                                   rstd::move(binding)));
+        return PassFrameBinding::create<T>(
+            data_->identity, index, id, revision, entry.native, rstd::move(input));
     }
     auto prepare_frame(GraphBindings, slice<PassFrameBinding>, Box<dyn<GraphicsScopeBackend>>,
                        bool merge_scopes = true, texture::Submission* work = nullptr,

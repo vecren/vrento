@@ -5,7 +5,7 @@
 <canvas width="2" height="2" style="width: 128px; image-rendering: pixelated"></canvas>
 <output>Running</output>
 <script type="module">
-import { init, GraphTest } from "./vrento-webgpu.js";
+import { init, GraphTest, BackendTest } from "./vrento-webgpu.js";
 
 const output = document.querySelector("output");
 let device;
@@ -19,6 +19,10 @@ try {
   const snapshot = createImageBitmap(canvas);
   await test.completion();
   if (!test.finish()) throw Error("Renderer stayed open");
+  const backend = BackendTest.start(device);
+  await backend.completion();
+  await backend.map();
+  if (!backend.finish()) throw Error("Offscreen renderer stayed open");
   const validation = await device.popErrorScope();
   if (validation) throw validation;
   const copy = new OffscreenCanvas(2, 2).getContext("2d");
@@ -29,10 +33,12 @@ try {
   const expected = [128, 0, 127, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
   if (actual.some((channel, i) => Math.abs(channel - expected[i]) > 1))
     throw Error("Unexpected pixels " + actual);
-  output.textContent = "Pass " + adapter.info.vendor + " " + adapter.info.architecture + " " + actual;
+  output.textContent = "Pass " + adapter.info.vendor + " " + adapter.info.architecture + " " + actual + " + MRT/compute/mips/readback";
   document.body.dataset.state = "pass";
 } catch (error) {
-  output.textContent = error.message + (error.cause ? " " + error.cause : "");
+  const messages = [];
+  for (let cause = error; cause; cause = cause.cause) messages.push(cause.message ?? String(cause));
+  output.textContent = messages.join(" / ");
   document.body.dataset.state = "error";
 } finally {
   device?.destroy();

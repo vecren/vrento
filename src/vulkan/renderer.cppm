@@ -50,11 +50,7 @@ class Renderer {
     DeviceSession          session_;
     RendererStatistics     statistics_;
     Arc<ExecutionCounters> execution_ { Arc<ExecutionCounters>::make() };
-    struct FactoryEntry {
-        rstd::any::TypeId     type;
-        Arc<dyn<PassFactory>> factory;
-    };
-    Vec<FactoryEntry> factories_;
+    pass::FactoryRegistry<PassTypes> factories_;
     struct PendingCompile {
         Option<VulkanPassSet> graph;
         Option<GraphInput>    input;
@@ -80,11 +76,7 @@ public:
         return value;
     }
     auto bind(Arc<dyn<PassFactory>> factory) -> Result<empty, GraphExecutionError> {
-        auto type = factory->Type();
-        for (const auto& entry : factories_)
-            if (entry.type == type) return Err(GraphExecutionError { GraphExecutionStage::Schema });
-        factories_.push({ type, rstd::move(factory) });
-        return Ok(empty {});
+        return factories_.bind(rstd::move(factory));
     }
     auto status() const -> CompileStatus {
         return { status_.id,   status_.state, status_.error.clone(),
@@ -273,46 +265,28 @@ private:
         auto&              pending = *pending_;
         PassCompileContext context { session_, pending.resources.clone() };
         for (usize i(pending.entries.len()); i < pending.descriptions().len(); ++i) {
-            const auto&                   desc = pending.descriptions()[i];
-            Option<Arc<dyn<VulkanPass>>>  native;
-            Option<Arc<dyn<PassFactory>>> factory;
-            for (auto& entry : factories_)
-                if (entry.type == desc.type()) {
-                    ++statistics_.native_compiles;
-                    const auto& pass =
-                        pending.graph
-                            ? pending.graph->passes()[usize(
-                                  pending.graph->frame_graph().pass_slot(desc.execution().id))]
-                            : *pending.standalone_pass;
-                    auto result = entry.factory->Compile(desc, pass, context);
-                    if (result.is_err()) {
-                        auto error = result.unwrap_err();
-                        error.pass = desc.execution().id;
-                        pending_   = None();
-                        return Err(rstd::move(error));
-                    }
-                    if (! result->ready()) return Ok(CompileProgress::Pending);
-                    auto completed = result->take_ready();
-                    ++statistics_.native_completed;
-                    if (completed.as_ptr().as_ptr().as_ref().concrete_type_id() !=
-                        entry.factory->PassType()) {
-                        auto id  = desc.execution().id;
-                        pending_ = None();
-                        return Err(GraphExecutionError { GraphExecutionStage::Schema, id });
-                    }
-                    factory = Some(entry.factory.clone());
-                    native  = Some(rstd::move(completed));
-                    break;
-                }
-            if (! native) {
-                auto id  = desc.execution().id;
+            const auto& desc    = pending.descriptions()[i];
+            const auto  id      = desc.execution().id;
+            auto        factory = factories_.lookup(desc.type());
+            if (! factory) {
                 pending_ = None();
                 return Err(GraphExecutionError { GraphExecutionStage::Schema, id });
             }
-            pending.entries.push({ desc.execution().id,
-                                   desc.revision(),
-                                   rstd::move(*native),
-                                   rstd::move(*factory) });
+            ++statistics_.native_compiles;
+            const auto& pass =
+                pending.graph
+                    ? pending.graph->passes()[usize(pending.graph->frame_graph().pass_slot(id))]
+                    : *pending.standalone_pass;
+            auto result = factories_.compile(*factory, desc, pass, context);
+            if (result.is_err()) {
+                auto error = result.unwrap_err();
+                error.pass = id;
+                pending_   = None();
+                return Err(rstd::move(error));
+            }
+            if (! result->ready()) return Ok(CompileProgress::Pending);
+            ++statistics_.native_completed;
+            pending.entries.push({ id, desc.revision(), result->take_ready(), factory.unwrap() });
         }
         if (pending.graph) {
             auto result = CompiledGraph::publish(rstd::move(*pending.graph),

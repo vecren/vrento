@@ -11,20 +11,6 @@ using rstd::sync::Arc;
 
 namespace vrento::vulkan
 {
-PassFrameBinding::PassFrameBinding(Arc<PassBindingOwner> owner, usize slot, PassId id,
-                                   GraphSerial revision, Arc<dyn<VulkanPass>> pass,
-                                   Arc<dyn<VulkanPass>> binding)
-    : owner_(rstd::move(owner)),
-      slot_(slot),
-      id_(id),
-      revision_(revision),
-      pass_(rstd::move(pass)),
-      binding_(rstd::move(binding)) {}
-
-auto PassFrameBinding::clone() const -> PassFrameBinding {
-    return { owner_.clone(), slot_, id_, revision_, pass_.clone(), binding_.clone() };
-}
-
 CompiledPass::Data::Data(DeviceSession device, PassInput desc, PassExecutionInfo lowered,
                          GraphBindingLayout binding_layout, Arc<dyn<VulkanPass>> implementation,
                          Arc<dyn<PassFactory>>                 factory_owner,
@@ -146,7 +132,7 @@ auto StandaloneFrameBackend::prepare(const PassExecutionInfo&   pass,
     -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
     if (pass.id != owner->description.execution().id)
         return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
-    const auto& selected = input ? input->binding_ : owner->native;
+    const auto& selected = input ? input->selected() : owner->native;
     auto*       probe    = detail::GraphProbe::current();
     auto        prepared = prepare_native(*owner->execution, pass.id, selected, context, probe);
     if (prepared.is_err()) return Err(prepared.unwrap_err());
@@ -186,10 +172,7 @@ auto CompiledPass::record(GraphBindings bindings, Option<PassFrameBinding> input
     const auto& desc = data_->description;
     const auto& pass = data_->pass;
     if (! bindings.matches(data_->layout) ||
-        (input &&
-         (! Arc<PassBindingOwner>::ptr_eq(input->owner_, data_->identity) ||
-          input->slot_ != usize() || input->id_ != pass.id || input->revision_ != desc.revision() ||
-          ! Arc<dyn<VulkanPass>>::ptr_eq(input->pass_, data_->native))))
+        (input && ! input->matches(data_->identity, usize(), pass.id, desc.revision(), data_->native)))
         return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
     StandaloneFrameBackend backend { data_.clone(), rstd::move(input), rstd::move(scopes) };
     return record_vulkan_pass(data_->session, pass, rstd::move(bindings), backend, work);
@@ -209,14 +192,14 @@ auto CompiledGraph::prepare_frame(GraphBindings bindings, slice<PassFrameBinding
             return None<Arc<dyn<VulkanPass>>>();
         });
     for (const auto& input : inputs) {
-        if (! Arc<PassBindingOwner>::ptr_eq(input.owner_, data_->identity) ||
-            input.slot_ >= data_->entries.len())
-            return Err(GraphExecutionError { GraphExecutionStage::Schema, input.id_ });
-        const auto& entry = data_->entries[input.slot_];
-        if (entry.id != input.id_ || entry.revision != input.revision_ ||
-            ! Arc<dyn<VulkanPass>>::ptr_eq(input.pass_, entry.native) || slots[input.slot_])
-            return Err(GraphExecutionError { GraphExecutionStage::Schema, input.id_ });
-        slots[input.slot_] = Some(input.binding_.clone());
+        const auto slot = input.slot();
+        if (slot >= data_->entries.len())
+            return Err(GraphExecutionError { GraphExecutionStage::Schema, input.id() });
+        const auto& entry = data_->entries[slot];
+        if (! input.matches(data_->identity, slot, entry.id, entry.revision, entry.native) ||
+            slots[slot])
+            return Err(GraphExecutionError { GraphExecutionStage::Schema, input.id() });
+        slots[slot] = Some(input.selected().clone());
     }
     (void)inputs_span.finish();
     auto started = PreparedGraphProgram::begin_preparation(data_->session,

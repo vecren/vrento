@@ -12,64 +12,7 @@ struct PassCompileContext {
     Option<Arc<GraphicsCompileResources>> graphics;
 };
 
+using PassFactory = pass::PassFactory<PassTypes>;
 template<typename T, typename Backend>
-struct TypedPassFactory {
-private:
-    rstd::sync::Mutex<Backend> backend_;
-
-public:
-    TypedPassFactory() = default;
-    explicit TypedPassFactory(Backend backend): backend_(rstd::move(backend)) {}
-    TypedPassFactory(TypedPassFactory&& other)
-        : backend_(rstd::move(*other.backend_.lock().unwrap())) {}
-
-    auto Type() const -> rstd::any::TypeId { return rstd::any::TypeId::of<T>(); }
-    auto PassType() const -> rstd::any::TypeId {
-        return rstd::any::TypeId::of<typename Backend::Pass>();
-    }
-    auto Compile(const PassInput& desc, const PassExecutionInfo& pass,
-                 const PassCompileContext& context) const
-        -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
-        auto value = desc.get<T>();
-        if (! value)
-            return Err(GraphExecutionError { GraphExecutionStage::Schema, desc.execution().id });
-        auto backend = backend_.lock().unwrap();
-        return backend->Compile(**value, pass, context);
-    }
-};
-
-struct PassFactory {
-    using Trait                  = PassFactory;
-    static constexpr bool direct = false;
-    template<class Self, class = void>
-    struct Api {
-        using Trait = PassFactory;
-        auto Type() const -> rstd::any::TypeId { return rstd::trait_call<0>(this); }
-        auto PassType() const -> rstd::any::TypeId { return rstd::trait_call<2>(this); }
-        auto Compile(const PassInput& desc, const PassExecutionInfo& pass,
-                     const PassCompileContext& context) const
-            -> Result<vrento::vulkan::Preparation<Arc<dyn<VulkanPass>>>, GraphExecutionError> {
-            return rstd::trait_call<1>(this, desc, pass, context);
-        }
-    };
-    template<class T>
-    using Funcs = TraitFuncs<&T::Type, &T::Compile, &T::PassType>;
-};
-
+using TypedPassFactory = pass::TypedPassFactory<PassTypes, T, Backend>;
 } // namespace vrento::vulkan
-export namespace rstd
-{
-template<typename T, typename Backend>
-struct Impl<vrento::vulkan::PassFactory, vrento::vulkan::TypedPassFactory<T, Backend>>
-    : ImplBase<vrento::vulkan::TypedPassFactory<T, Backend>> {
-    auto Type() const -> any::TypeId { return this->self().Type(); }
-    auto PassType() const -> any::TypeId { return this->self().PassType(); }
-    auto Compile(const vrento::vulkan::PassInput&          desc,
-                 const vrento::vulkan::PassExecutionInfo&  pass,
-                 const vrento::vulkan::PassCompileContext& context) const
-        -> Result<vrento::vulkan::Preparation<sync::Arc<dyn<vrento::vulkan::VulkanPass>>>,
-                  vrento::vulkan::GraphExecutionError> {
-        return this->self().Compile(desc, pass, context);
-    }
-};
-} // namespace rstd

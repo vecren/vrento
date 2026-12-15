@@ -163,6 +163,39 @@ auto Compiler::Compile(const Configuration& desc, const vk::PassExecutionInfo&,
     }
     return Ok(Arc<dyn<vk::VulkanPass>>::make(Native { desc.state.clone() }));
 }
+
+struct TestPassTypes : vk::PassTypes {
+    using CompileContext = empty;
+};
+
+struct MismatchedCompiler {
+    using Pass = Native;
+    auto Compile(const Configuration& desc, const vk::PassExecutionInfo&, const empty&)
+        -> vrento::pass::PassResult<TestPassTypes> {
+        using Handle = Arc<dyn<vrento::pass::Pass<TestPassTypes>>>;
+        return Ok(Handle::make(Commands { desc.state.clone() }));
+    }
+};
+
+TEST(PassLifecycle, RejectsMissingDuplicateAndMismatchedFactories) {
+    using Factory = vrento::pass::PassFactory<TestPassTypes>;
+    using Typed = vrento::pass::TypedPassFactory<TestPassTypes, Configuration, MismatchedCompiler>;
+    vrento::pass::FactoryRegistry<TestPassTypes> registry;
+    auto desc    = make_test_pass(48,
+                                  1,
+                                  vk::PassExecutionInfo { .id = { 42 }, .kind = 7 },
+                                  Configuration(Arc<Mutex<State>>::make()));
+    auto missing = registry.compile(desc, desc.execution(), {});
+    ASSERT_TRUE(missing.is_err());
+    EXPECT_EQ(missing.as_ref().unwrap_err().pass, desc.execution().id);
+    registry.bind(Arc<dyn<Factory>>::make(Typed {})).unwrap();
+    EXPECT_TRUE(registry.bind(Arc<dyn<Factory>>::make(Typed {})).is_err());
+    auto wrong = registry.compile(desc, desc.execution(), {});
+    ASSERT_TRUE(wrong.is_err());
+    EXPECT_EQ(wrong.as_ref().unwrap_err().stage, vk::GraphExecutionStage::Schema);
+    EXPECT_EQ(wrong.as_ref().unwrap_err().pass, desc.execution().id);
+}
+
 TEST(VulkanRenderer, LostDeviceRemainsTheCompileFailureCause) {
     auto created = vk::DeviceSession::create({ .validation = true });
     if (created.is_err()) GTEST_SKIP() << "Vulkan unavailable";
