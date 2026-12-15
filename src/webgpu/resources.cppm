@@ -122,6 +122,7 @@ public:
 class StreamBuffer {
     Option<Buffer> buffer_;
     u32            usage_;
+    u64            uploaded_ {};
 
 public:
     explicit StreamBuffer(u32 usage = GPUBufferUsage::VERTEX): usage_(usage) {}
@@ -129,10 +130,13 @@ public:
     StreamBuffer(StreamBuffer&&)                    = default;
     auto operator=(StreamBuffer&&) -> StreamBuffer& = default;
 
+    // The first unchanged elements must match the previous successful upload.
     template<UploadElement T>
-    auto upload(const DeviceSession& session, slice<T> data) -> Result<BufferView, JsError> {
+    auto upload(const DeviceSession& session, slice<T> data, usize unchanged = {})
+        -> Result<BufferView, JsError> {
         const auto size = data.len().template as_cast<u64>() * u64(sizeof(T));
-        if (data.is_empty() || size % 4_u64 != u64 {} || size > session.max_buffer_size())
+        if (data.is_empty() || size % 4_u64 != u64 {} || size > session.max_buffer_size() ||
+            unchanged > data.len())
             return Err(error("Invalid WebGPU buffer upload size"_str));
         const auto capacity = buffer_ ? buffer_->spec().size : u64 {};
         if (size > capacity || ! buffer_->belongs_to(session)) {
@@ -141,8 +145,15 @@ public:
                 rstd_try(Buffer::create(session, { next, usage_ | GPUBufferUsage::COPY_DST }));
             if (buffer_) rstd_try(buffer_->destroy());
             buffer_ = Some(rstd::move(buffer));
+            uploaded_ = {};
         }
-        rstd_try(buffer_->upload(session, data));
+        const auto offset = unchanged.as_cast<u64>() * u64(sizeof(T));
+        const auto available = rstd::exchange(uploaded_, u64 {});
+        if (offset > available || offset % 4_u64 != u64 {})
+            rstd_try(buffer_->upload(session, data));
+        else if (offset < size)
+            rstd_try(buffer_->upload(session, data.subslice(unchanged, data.len() - unchanged), offset));
+        uploaded_ = size;
         auto view = buffer_->view();
         view.size = size;
         return Ok(rstd::move(view));
