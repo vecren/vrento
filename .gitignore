@@ -1,6 +1,6 @@
 build/
 build-*/
-/.lito/
+.lito/
 lito.lock
 .cache/
 compile_commands.json

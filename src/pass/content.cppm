@@ -1,7 +1,8 @@
 export module vrento:pass.content;
 import rstd;
 import :frame_graph.graph;
-import :resource;
+import :resource.texture;
+import :resource.buffer;
 using namespace rstd::prelude;
 
 export namespace vrento::pass

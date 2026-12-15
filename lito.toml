@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 name = "vrento"
 module = "vrento"
 archive = "vrento"
-source-groups = ["vulkan-implementation"]
+when = [{ condition = 'target.triple != "wasm32-unknown-unknown"', source-groups = ["vulkan-implementation"] }]
 
 [source-groups.vulkan-implementation]
 sources = [
@@ -47,17 +47,19 @@ sources = [
 ]
 
 [dependencies]
+wasmto = { version = "0.1.0", features = ["web"], pub = true, condition = 'target.triple == "wasm32-unknown-unknown"' }
 ligraph = { version = "0.1.0", pub = true }
 rstd-std = { version = "0.1.0", pub = true }
-rstd-log = { version = "0.1.0", pub = true }
-rstd-bench = { version = "0.1.12" }
-vvk = { version = "0.1.0", pub = true }
-lito-spirv = { version = "0.1.0" }
+rstd-log = { condition = 'target.triple != "wasm32-unknown-unknown"', version = "0.1.0", pub = true }
+rstd-bench = { condition = 'target.triple != "wasm32-unknown-unknown"', version = "0.1.12" }
+vvk = { condition = 'target.triple != "wasm32-unknown-unknown"', version = "0.1.0", pub = true }
+lito-spirv = { condition = 'target.triple != "wasm32-unknown-unknown"', version = "0.1.0" }
 
 [dev-dependencies]
 rstd-test = { version = "0.1.0" }
 
 [build-tools.glslang]
+condition = 'target.triple != "wasm32-unknown-unknown"'
 path = "glslangValidator"
 
 [[test.attach]]

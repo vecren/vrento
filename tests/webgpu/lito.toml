@@ -1,0 +1,26 @@
+[package]
+name = "vrento-webgpu-test"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "vrento-webgpu"
+module = "vrento.tests.webgpu"
+sources = ["main.cppm"]
+link-stdlib = false
+
+[dependencies]
+vrento = { path = "../.." }
+rstd-std = "0.1.19"
+wasmto = { version = "0.1.0", features = ["web"] }
+wasmto-plugin = "0.1.0"
+wasmto-tools = { version = "0.1.0", usage = "tool", features = ["bindgen"] }
+
+[profile.base]
+exceptions = true
+host-exceptions = false
+rtti = false
+
+[profile.wasm-eh]
+inherits = "release"
+lto = false

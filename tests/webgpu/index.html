@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Vrento WebGPU test</title>
+<canvas width="2" height="2" style="width: 128px; image-rendering: pixelated"></canvas>
+<output>Running</output>
+<script type="module">
+import { init, GraphTest } from "./vrento-webgpu.js";
+
+const output = document.querySelector("output");
+let device;
+try {
+  await init(new URL("vrento-webgpu.wasm", import.meta.url));
+  const adapter = await navigator.gpu.requestAdapter();
+  device = await adapter.requestDevice();
+  device.pushErrorScope("validation");
+  const canvas = document.querySelector("canvas");
+  const test = GraphTest.start(device, canvas.getContext("webgpu"));
+  const snapshot = createImageBitmap(canvas);
+  await test.completion();
+  if (!test.finish()) throw Error("Renderer stayed open");
+  const validation = await device.popErrorScope();
+  if (validation) throw validation;
+  const copy = new OffscreenCanvas(2, 2).getContext("2d");
+  const image = await snapshot;
+  copy.drawImage(image, 0, 0);
+  image.close();
+  const actual = copy.getImageData(0, 0, 2, 2).data;
+  const expected = [128, 0, 127, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+  if (actual.some((channel, i) => Math.abs(channel - expected[i]) > 1))
+    throw Error("Unexpected pixels " + actual);
+  output.textContent = "Pass " + adapter.info.vendor + " " + adapter.info.architecture + " " + actual;
+  document.body.dataset.state = "pass";
+} catch (error) {
+  output.textContent = error.message + (error.cause ? " " + error.cause : "");
+  document.body.dataset.state = "error";
+} finally {
+  device?.destroy();
+}
+</script>
+</html>

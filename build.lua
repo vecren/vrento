@@ -1,3 +1,6 @@
+local glslang = lito.tool("glslang")
+if not glslang then return end
+
 local spirv = require("@lito.spirv")
 local target = lito.target({ kind = "test", name = "vrento" })
 local inputs = {}
@@ -22,7 +25,7 @@ for _, shader in ipairs({
   { name = "buffer_compute", source = "buffer.comp", stage = "compute" },
 }) do
   local result = spirv.compile({
-    backend = "glslang", tool = lito.tool("glslang"), language = "glsl",
+    backend = "glslang", tool = glslang, language = "glsl",
     source = "tests/shaders/" .. shader.source, stage = shader.stage,
     target_env = "vulkan1.1", output = "tests/" .. shader.source .. ".spv",
   })
