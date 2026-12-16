@@ -387,6 +387,9 @@ TEST(Foundation, Resources) {
     rstd_assert(! (original == mip_filtered));
     rstd_assert(ToVkType(TextureWrap::MIRRORED_REPEAT) == VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT);
     rstd_assert(ToVkType(TextureFormat::BC1) == VK_FORMAT_BC1_RGBA_UNORM_BLOCK);
+    rstd_assert(ToVkType(TextureFormat::BC1_SRGB) == VK_FORMAT_BC1_RGBA_SRGB_BLOCK);
+    rstd_assert(vrento::vulkan::texture_format(VK_FORMAT_BC1_RGBA_SRGB_BLOCK).unwrap() ==
+                TextureFormat::BC1_SRGB);
     rstd_assert(ToVkType(TextureWrap::CLAMP_TO_BORDER) == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER);
     rstd_assert(ToVkType(TextureFilter::NEAREST) == VK_FILTER_NEAREST);
     rstd_assert(ToVkType(CompareOp::GreaterEqual) == VK_COMPARE_OP_GREATER_OR_EQUAL);

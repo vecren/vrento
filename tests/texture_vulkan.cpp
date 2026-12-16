@@ -445,9 +445,11 @@ TEST(TextureVulkan, PitchedRegionUploadsPreserveOtherBlocks) {
     auto  session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto  device  = vk::TextureContext::create(session).unwrap();
     usize tested_formats {};
-    for (auto format : array<vrento::TextureFormat, 3> { vrento::TextureFormat::RGBA8,
+    for (auto format : array<vrento::TextureFormat, 5> { vrento::TextureFormat::RGBA8,
                                                          vrento::TextureFormat::BC1,
-                                                         vrento::TextureFormat::BC3 }) {
+                                                         vrento::TextureFormat::BC3,
+                                                         vrento::TextureFormat::BC1_SRGB,
+                                                         vrento::TextureFormat::BC3_SRGB }) {
         tex::TextureDesc desc;
         desc.extent = { 18, 14 };
         desc.format = format;

@@ -29,7 +29,8 @@ auto validate_sampler(const SamplerDesc& desc) -> Result<empty, Error> {
 }
 auto format_layout(TextureFormat format) -> FormatLayout {
     switch (format) {
-    case TextureFormat::BC1: return { 4, 4, 8 };
+    case TextureFormat::BC1:
+    case TextureFormat::BC1_SRGB: return { 4, 4, 8 };
     case TextureFormat::BC2:
     case TextureFormat::BC3:
     case TextureFormat::BC3_SRGB: return { 4, 4, 16 };

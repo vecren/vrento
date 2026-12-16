@@ -14,6 +14,7 @@ namespace vrento::vulkan
 VkFormat ToVkType(TextureFormat format) {
     switch (format) {
     case TextureFormat::BC1: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case TextureFormat::BC1_SRGB: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
     case TextureFormat::BC2: return VK_FORMAT_BC2_UNORM_BLOCK;
     case TextureFormat::BC3: return VK_FORMAT_BC3_UNORM_BLOCK;
     case TextureFormat::BC3_SRGB: return VK_FORMAT_BC3_SRGB_BLOCK;
@@ -46,7 +47,7 @@ auto texture_format(VkFormat format) -> Result<TextureFormat, texture::Error> {
         TextureFormat::RGBA32F, TextureFormat::BGRA8,      TextureFormat::BGRA8_SRGB,
         TextureFormat::RGBA16F, TextureFormat::R11G11B10F, TextureFormat::R16F,
         TextureFormat::R32F,    TextureFormat::D32FS8,     TextureFormat::BC3_SRGB,
-        TextureFormat::S8_UINT, TextureFormat::D24S8
+        TextureFormat::S8_UINT, TextureFormat::D24S8,      TextureFormat::BC1_SRGB
     };
     for (auto value : values)
         if (ToVkType(value) == format) return Ok(TextureFormat(value));
