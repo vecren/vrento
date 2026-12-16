@@ -1,3 +1,13 @@
+<release version="0.1.2" date="2026-12-16">
+  <description>
+    <ul>
+      <li>Run frame graphs on WebGPU with graphics, compute and transfer passes and track submission completion.</li>
+      <li>Share PassFactory and FrameBinding between Vulkan and WebGPU.</li>
+      <li>Pass the number of unchanged leading elements to WebGPU StreamBuffer::upload to skip uploading them again.</li>
+      <li>Add TextureFormat::BC1_SRGB and support Vulkan texture uploads in this format.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.1" date="2026-12-13">
   <description>
     <ul>
