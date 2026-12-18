@@ -6,16 +6,8 @@ local target = lito.target({ kind = "test", name = "vrento" })
 local inputs = {}
 local content = {
   "export module vrento.tests.shaders;",
+  "import vrento;",
   "export namespace vrento_test::shaders {",
-  "template <decltype(sizeof(0)) N> struct Code { unsigned words[N]; };",
-  "template <decltype(sizeof(0)) N> consteval auto decode(const unsigned char (&bytes)[N]) {",
-  "  static_assert(N >= 20 && N % 4 == 0);",
-  "  Code<N / 4> result{};",
-  "  for (decltype(N) i = 0; i < N / 4; ++i)",
-  "    result.words[i] = unsigned(bytes[i*4]) | (unsigned(bytes[i*4+1]) << 8) |",
-  "      (unsigned(bytes[i*4+2]) << 16) | (unsigned(bytes[i*4+3]) << 24);",
-  "  return result;",
-  "}",
 }
 for _, shader in ipairs({
   { name = "vertex", source = "cache.vert", stage = "vertex" },
@@ -23,6 +15,7 @@ for _, shader in ipairs({
   { name = "graph_fragment", source = "graph.frag", stage = "fragment" },
   { name = "buffer_fragment", source = "buffer.frag", stage = "fragment" },
   { name = "buffer_compute", source = "buffer.comp", stage = "compute" },
+  { name = "image_compute", source = "image.comp", stage = "compute" },
 }) do
   local result = spirv.compile({
     backend = "glslang", tool = glslang, language = "glsl",
@@ -30,7 +23,7 @@ for _, shader in ipairs({
     target_env = "vulkan1.1", output = "tests/" .. shader.source .. ".spv",
   })
   inputs[#inputs + 1] = result.spirv
-  content[#content + 1] = "inline constexpr auto " .. shader.name .. " = decode({"
+  content[#content + 1] = "inline constexpr auto " .. shader.name .. " = vrento::decode_spirv({"
   content[#content + 1] = '#embed "@INPUT:' .. #inputs .. '@"'
   content[#content + 1] = "});"
 end

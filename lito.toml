@@ -4,6 +4,9 @@ version = "0.1.2"
 authors = ["hypengw <hypengwip@gmail.com>"]
 license = "MIT OR Apache-2.0"
 
+[features.compute]
+default = false
+
 [lib]
 name = "vrento"
 module = "vrento"
@@ -38,6 +41,7 @@ sources = [
   "tests/renderer.cpp",
   "tests/pass_set.cppm",
   "tests/gpu_buffer.cpp",
+  "tests/compute_image.cpp",
   "tests/geometry.cpp",
   "tests/draw_buffer.cpp",
   "tests/node.cpp",

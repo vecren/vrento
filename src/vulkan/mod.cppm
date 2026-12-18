@@ -5,6 +5,9 @@ export import :vulkan.shader_compile;
 export import :vulkan.device_session;
 export import :vulkan.transient_descriptor;
 export import :vulkan.texture;
+#if LITO_FEAT_COMPUTE
+export import :vulkan.compute_image;
+#endif
 export import :vulkan.gpu_buffer;
 export import :vulkan.graph;
 export import :vulkan.host_buffer;
