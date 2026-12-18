@@ -317,6 +317,25 @@ auto TextureUploadPayload::clone() const -> TextureUploadPayload {
 auto TextureUpload::clone() const -> TextureUpload {
     return { target, mip, layer, x, y, width, height, row_pitch, slice_pitch, bytes.clone() };
 }
+auto transfer_layout(Extent size, TextureFormat format, Aspect aspect, TransferRegion region,
+                     Serial row_pitch) -> Result<TransferLayout, Error> {
+    if (! region.width || ! region.height || region.x >= size.width || region.y >= size.height ||
+        region.width > size.width - region.x || region.height > size.height - region.y)
+        return Err(Error { ErrorKind::Invalid });
+    auto f = format_layout(format, aspect);
+    if (! f.block_bytes) return Err(Error { ErrorKind::Invalid });
+    if (region.x % f.block_width || region.y % f.block_height ||
+        (region.width % f.block_width && region.x + region.width != size.width) ||
+        (region.height % f.block_height && region.y + region.height != size.height))
+        return Err(Error { ErrorKind::Invalid });
+    Serial row   = ((Serial(region.width) + f.block_width - 1) / f.block_width) * f.block_bytes;
+    Serial rows  = (Serial(region.height) + f.block_height - 1) / f.block_height;
+    Serial pitch = row_pitch ? row_pitch : row;
+    if (pitch < row || (rows > 1 && pitch > (~Serial {} - row) / (rows - 1)))
+        return Err(Error { ErrorKind::Invalid });
+    Serial required = pitch * (rows - 1) + row;
+    return Ok(TransferLayout { row, rows, pitch, required });
+}
 auto validate_upload(const TextureUpload& upload) -> Result<UploadLayout, Error> {
     auto access = upload.target.check_access(true);
     if (access.is_err()) return Err(access.unwrap_err());
@@ -328,25 +347,15 @@ auto validate_upload(const TextureUpload& upload) -> Result<UploadLayout, Error>
         upload.mip - range.first_mip >= range.mip_count || upload.layer < range.first_layer ||
         upload.layer - range.first_layer >= range.layer_count)
         return Err(Error { ErrorKind::Invalid });
-    auto size = mip_extent(desc, upload.mip);
-    if (! upload.width || ! upload.height || upload.x >= size.width || upload.y >= size.height ||
-        upload.width > size.width - upload.x || upload.height > size.height - upload.y)
-        return Err(Error { ErrorKind::Invalid });
-    auto f = format_layout(desc.format, range.aspect);
-    if (upload.x % f.block_width || upload.y % f.block_height ||
-        (upload.width % f.block_width && upload.x + upload.width != size.width) ||
-        (upload.height % f.block_height && upload.y + upload.height != size.height))
-        return Err(Error { ErrorKind::Invalid });
-    Serial row   = ((Serial(upload.width) + f.block_width - 1) / f.block_width) * f.block_bytes;
-    Serial rows  = (Serial(upload.height) + f.block_height - 1) / f.block_height;
-    Serial pitch = upload.row_pitch ? upload.row_pitch : row;
-    if (pitch < row || (rows > 1 && pitch > (~Serial {} - row) / (rows - 1)))
-        return Err(Error { ErrorKind::Invalid });
-    Serial required = pitch * (rows - 1) + row;
+    auto layout = transfer_layout(mip_extent(desc, upload.mip), desc.format, range.aspect,
+                                  { upload.x, upload.y, upload.width, upload.height },
+                                  upload.row_pitch);
+    if (layout.is_err()) return layout;
+    auto required = layout->required_bytes;
     if (required > upload.bytes.len().to_primitive() ||
         (upload.slice_pitch && upload.slice_pitch < required))
         return Err(Error { ErrorKind::Invalid });
-    return Ok(UploadLayout { row, rows, pitch, required });
+    return layout;
 }
 auto normalize_access(const TextureViewRef& view, Access access, Stages stages, bool discard,
                       const Option<Range>& selection) -> Result<Range, Error> {

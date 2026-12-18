@@ -388,9 +388,15 @@ struct TextureUpload {
     TextureUploadPayload bytes;
     auto                 clone() const -> TextureUpload;
 };
-struct UploadLayout {
+struct TransferRegion {
+    Count x {}, y {}, width {}, height {};
+};
+struct TransferLayout {
     Serial row_bytes {}, rows {}, source_pitch {}, required_bytes {};
 };
+auto transfer_layout(Extent extent, TextureFormat format, Aspect aspect, TransferRegion region,
+                     Serial row_pitch = 0) -> Result<TransferLayout, Error>;
+using UploadLayout = TransferLayout;
 auto validate_upload(const TextureUpload& upload) -> Result<UploadLayout, Error>;
 struct TextureAccess {
     TextureViewRef view;

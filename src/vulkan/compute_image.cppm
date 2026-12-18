@@ -2,6 +2,7 @@ export module vrento:vulkan.compute_image;
 
 #if LITO_FEAT_COMPUTE
 import :vulkan.texture;
+import :vulkan.texture_reader;
 import rstd;
 
 using namespace rstd::prelude;
@@ -23,11 +24,14 @@ class ComputeImage {
         unsigned                                inputs, push_bytes;
         TextureFormat                           format;
     };
-    Box<TextureContext> context_;
-    Arc<Program>        program_;
+    using Context = Arc<rstd::sync::Mutex<TextureContext>>;
+    Context       context_;
+    TextureReader reader_;
+    Arc<Program>  program_;
 
     ComputeImage(TextureContext context, Program program)
-        : context_(Box<TextureContext>::make(rstd::move(context))),
+        : context_(Context::make(rstd::move(context))),
+          reader_(context_.clone()),
           program_(Arc<Program>::make(rstd::move(program))) {}
 
 public:
@@ -42,8 +46,10 @@ public:
                   ComputeInput constants, unsigned groups_x, unsigned groups_y)
         -> Result<tex::SubmissionToken, tex::Error>;
     auto wait(const tex::SubmissionToken& token) -> Result<empty, tex::Error> {
-        return context_->wait(token);
+        return context_->lock().unwrap()->wait(token);
     }
+    auto readback_async(const tex::TextureViewRef& target, Option<ReadbackRegion> region = None())
+        -> Result<TextureReadback, tex::Error>;
     // Waits for the transfer and returns tightly packed rows in the texture's native encoding.
     auto readback(const tex::TextureViewRef& target) -> Result<Vec<unsigned char>, tex::Error>;
 };

@@ -3,6 +3,7 @@ module vrento;
 #if LITO_FEAT_COMPUTE
 import :vulkan.compute_image;
 import :vulkan.texture;
+import :vulkan.texture_reader;
 import :vulkan.transient_descriptor;
 import rstd;
 
@@ -188,13 +189,14 @@ auto ComputeImage::create(DeviceSession session, slice<unsigned> spirv, unsigned
 
 auto ComputeImage::create_target(unsigned width, unsigned height)
     -> Result<tex::TextureViewRef, tex::Error> {
-    auto target = context_->CreateTexture(
+    auto context = context_->lock().unwrap();
+    auto target  = context->CreateTexture(
         { .extent         = { width, height },
           .format         = program_->format,
           .usage          = tex::Usage::Storage | tex::Usage::Sampled | tex::Usage::TransferSource,
           .memory_purpose = tex::TextureMemoryPurpose::RenderTarget });
     if (target.is_err()) return Err(target.unwrap_err());
-    return context_->CreateView(target.unwrap(), {});
+    return context->CreateView(target.unwrap(), {});
 }
 
 auto ComputeImage::dispatch(const tex::TextureViewRef& target, slice<ComputeInput> inputs,
@@ -204,7 +206,8 @@ auto ComputeImage::dispatch(const tex::TextureViewRef& target, slice<ComputeInpu
         constants.bytes != program_->push_bytes || (constants.bytes && ! constants.data) ||
         ! groups_x || ! groups_y)
         return Err(tex::Error { tex::ErrorKind::Invalid });
-    const auto& session = context_->session();
+    auto        context = context_->lock().unwrap();
+    const auto& session = context->session();
     const auto& limits  = session.device().limits();
     if (groups_x > limits.maxComputeWorkGroupCount[0] ||
         groups_y > limits.maxComputeWorkGroupCount[1])
@@ -214,7 +217,7 @@ auto ComputeImage::dispatch(const tex::TextureViewRef& target, slice<ComputeInpu
         if (input.bytes > limits.maxStorageBufferRange)
             return Err(tex::Error { tex::ErrorKind::Unsupported });
     }
-    auto begun = context_->Begin();
+    auto begun = context->Begin();
     if (begun.is_err()) return Err(begun.unwrap_err());
     auto work  = begun.unwrap();
     auto write = work.commands()->UseTexture(
@@ -238,80 +241,21 @@ auto ComputeImage::dispatch(const tex::TextureViewRef& target, slice<ComputeInpu
         d.vkCmdPushConstants(
             command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, program_->push_bytes, constants.data);
     d.vkCmdDispatch(command, groups_x, groups_y, 1);
-    return finish(*context_, rstd::move(work), target);
+    return finish(*context, rstd::move(work), target);
+}
+
+auto ComputeImage::readback_async(const tex::TextureViewRef& target, Option<ReadbackRegion> region)
+    -> Result<TextureReadback, tex::Error> {
+    if (! compatible_view(target, program_->format))
+        return Err(tex::Error { tex::ErrorKind::Invalid });
+    return reader_.readback(target, rstd::move(region));
 }
 
 auto ComputeImage::readback(const tex::TextureViewRef& target)
     -> Result<Vec<unsigned char>, tex::Error> {
-    if (! compatible_view(target, program_->format))
-        return Err(tex::Error { tex::ErrorKind::Invalid });
-    const auto&  range  = target.description().range;
-    auto         extent = tex::mip_extent(target.texture().description(), range.first_mip);
-    VkDeviceSize size   = VkDeviceSize(extent.width) * extent.height *
-                          tex::format_layout(program_->format).block_bytes;
-    if (size > usize::MAX.to_primitive()) return Err(tex::Error { tex::ErrorKind::Unsupported });
-    const auto& session = context_->session();
-    auto        begun   = context_->Begin();
-    if (begun.is_err()) return Err(begun.unwrap_err());
-    auto work     = begun.unwrap();
-    auto transfer = work.commands()->UseTexture(
-        { target, tex::Access::TransferSource, tex::Stages::Transfer, false, None(), true });
-    if (transfer.is_err()) return Err(transfer.unwrap_err());
-    auto image = native_texture(target.texture());
-    if (image.is_err()) return Err(image.unwrap_err());
-    auto recorded = native_recording(work, session);
-    if (recorded.is_err()) return Err(recorded.unwrap_err());
-    auto               command = recorded.unwrap();
-    VkBufferCreateInfo info { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    info.size    = size;
-    info.usage   = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    auto created = session.device().create_buffer(info, vvk::MemoryRequest::Readback());
-    if (created.is_err())
-        return Err(failed(
-            session, "allocate compute readback"_Str, BackendCause::Memory(created.unwrap_err())));
-    auto buffer = created.unwrap();
-    work.retain(buffer.clone());
-    VkBufferImageCopy region {};
-    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, range.first_mip, range.first_layer, 1 };
-    region.imageExtent      = { extent.width, extent.height, 1 };
-    const auto& d           = session.device().handle().Dispatch();
-    d.vkCmdCopyImageToBuffer(
-        command, image.unwrap(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.handle(), 1, &region);
-    VkBufferMemoryBarrier barrier { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
-    barrier.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask       = VK_ACCESS_HOST_READ_BIT;
-    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer                                            = buffer.handle();
-    barrier.size                                              = size;
-    d.vkCmdPipelineBarrier(command,
-                           VK_PIPELINE_STAGE_TRANSFER_BIT,
-                           VK_PIPELINE_STAGE_HOST_BIT,
-                           0,
-                           0,
-                           nullptr,
-                           1,
-                           &barrier,
-                           0,
-                           nullptr);
-    auto submitted = finish(*context_, rstd::move(work), target);
-    if (submitted.is_err()) return Err(submitted.unwrap_err());
-    auto waited = wait(submitted.unwrap());
-    if (waited.is_err()) return Err(waited.unwrap_err());
-    auto memory = buffer.allocation();
-    auto mapped = memory.map();
-    if (mapped.is_err())
-        return Err(
-            failed(session, "map compute readback"_Str, BackendCause::Memory(mapped.unwrap_err())));
-    auto mapping     = mapped.unwrap();
-    auto invalidated = memory.invalidate();
-    if (invalidated.is_err())
-        return Err(failed(session,
-                          "invalidate compute readback"_Str,
-                          BackendCause::Memory(invalidated.unwrap_err())));
-    Vec<unsigned char> result;
-    result.extend_from_slice(slice<unsigned char>::from_raw_parts(
-        static_cast<const unsigned char*>(mapping.data()), usize(size)));
-    return Ok(rstd::move(result));
+    auto pending = readback_async(target);
+    if (pending.is_err()) return Err(pending.unwrap_err());
+    return pending->bytes();
 }
 } // namespace vrento::vulkan
 #endif

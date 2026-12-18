@@ -324,6 +324,49 @@ void fill(tex::Submission& work, tex::TextureViewRef target, unsigned width, uns
     upload.bytes = rstd::move(bytes);
     work.commands()->Upload(rstd::move(upload)).unwrap();
 }
+TEST(TextureVulkan, ReadbackSingleMipAndLayerWithoutSampling) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    Option<vk::TextureReadback> last;
+    {
+        auto             device = vk::TextureContext::create(session).unwrap();
+        auto             reader = vk::TextureReader::create(session).unwrap();
+        tex::TextureDesc desc;
+        desc.dimension  = tex::Dimension::Array2D;
+        desc.extent     = { 10, 6 };
+        desc.mip_levels = desc.layers = 2;
+        desc.usage   = tex::Usage::ColorAttachment | tex::Usage::TransferDestination |
+                       tex::Usage::TransferSource;
+        auto texture = device.CreateTexture(desc).unwrap();
+        auto full    = device.CreateView(texture, { tex::Dimension::Array2D }).unwrap();
+        auto view =
+            device.CreateView(texture, { tex::Dimension::D2, { tex::Aspect::Color, 1, 1, 1, 1 } })
+                .unwrap();
+        ASSERT_TRUE(reader.readback(full).unwrap_err().kind == tex::ErrorKind::Unsupported);
+        ASSERT_TRUE(reader.readback(view).unwrap_err().kind == tex::ErrorKind::Invalid);
+        const vk::ReadbackRegion invalid[] {
+            { 0, 0, 0, 1 }, { 0, 0, 1, 0 }, { 3, 1, 3, 1 }, { 1, 1, ~0u, 2 }
+        };
+        for (auto area : invalid) {
+            ASSERT_TRUE(reader.readback(view, Some(area)).unwrap_err().kind ==
+                        tex::ErrorKind::Invalid);
+        }
+        for (unsigned i = 1; i <= 5; ++i) {
+            auto work = device.Begin().unwrap();
+            fill(work, full, 5, 3, i, 1, 1);
+            device.Submit(rstd::move(work)).unwrap();
+            auto pending = reader.readback(view).unwrap();
+            ASSERT_TRUE(pending.format() == vrento::TextureFormat::RGBA8);
+            auto bytes = pending.bytes().unwrap();
+            ASSERT_EQ(bytes.len(), usize(60));
+            for (auto b : bytes) ASSERT_EQ(unsigned(b), i);
+        }
+        last.insert(reader.readback(view, Some(vk::ReadbackRegion { 4, 2, 1, 1 })).unwrap());
+    }
+    auto result = last->bytes().unwrap();
+    ASSERT_EQ(result.len(), usize(4));
+    for (auto b : result) ASSERT_EQ(unsigned(b), 5u);
+    ASSERT_EQ(session.validation_errors(), 0u);
+}
 TEST(TextureVulkan, UploadLayoutsPreserveMipAndLayerPayloads) {
     auto  session = vk::DeviceSession::create({ .validation = true }).unwrap();
     auto  device  = vk::TextureContext::create(session).unwrap();

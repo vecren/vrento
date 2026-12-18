@@ -83,6 +83,54 @@ TEST(ComputeImage, ExternalTargetsAndPendingWork) {
     ASSERT_TRUE(session.validation_errors() == 0);
 }
 
+TEST(ComputeImage, QueuedReadbacksRemainIndependentAfterKernelDestruction) {
+    auto                     session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    Vec<vk::TextureReadback> tickets;
+    {
+        auto     words  = slice<unsigned>::from_array(shaders::image_compute.words);
+        auto     kernel = vk::ComputeImage::create(session, words, 2, sizeof(unsigned)).unwrap();
+        auto     target = kernel.create_target(5, 3).unwrap();
+        unsigned columns[] { 10, 11, 12, 13, 14 };
+        unsigned rows[] { 20, 21, 22 };
+        const vk::ComputeInput buffers[] { { columns, sizeof(columns) }, { rows, sizeof(rows) } };
+        auto                   inputs = slice<vk::ComputeInput>::from_array(buffers);
+        for (unsigned frame = 0; frame < 8; ++frame) {
+            kernel.dispatch(target, inputs, { &frame, sizeof(frame) }, 1, 1).unwrap();
+            if (frame == 3) {
+                (void)kernel.readback_async(target).unwrap();
+                continue;
+            }
+            auto pending =
+                kernel.readback_async(target, Some(vk::ReadbackRegion { 2, 1, 3, 2 })).unwrap();
+            ASSERT_EQ(pending.width(), 3u);
+            ASSERT_EQ(pending.height(), 2u);
+            ASSERT_EQ(pending.size_bytes(), usize(24));
+            ASSERT_TRUE(pending.poll().is_ok());
+            tickets.push(rstd::move(pending));
+        }
+    }
+    for (int frame = 7; frame >= 0; --frame) {
+        if (frame == 3) continue;
+        auto pending = tickets.pop().unwrap();
+        pending.wait().unwrap();
+        ASSERT_TRUE(pending.poll().unwrap());
+        Vec<u8> bytes;
+        bytes.resize(usize(23), u8(0));
+        ASSERT_TRUE(pending.copy_to(bytes.deref_mut()).unwrap_err().kind ==
+                    tex::ErrorKind::Invalid);
+        bytes.resize(usize(25), u8(0xee));
+        pending.copy_to(bytes.deref_mut()).unwrap();
+        ASSERT_EQ(bytes[usize(24)], u8(0xee));
+        for (unsigned i {}; i < 6; ++i) {
+            ASSERT_EQ(bytes[usize(i * 4)], u8(12 + i % 3));
+            ASSERT_EQ(bytes[usize(i * 4 + 1)], u8(21 + i / 3));
+            ASSERT_EQ(bytes[usize(i * 4 + 2)], u8(frame));
+            ASSERT_EQ(bytes[usize(i * 4 + 3)], u8(255));
+        }
+    }
+    ASSERT_TRUE(session.validation_errors() == 0);
+}
+
 TEST(ComputeImage, RejectsInvalidAndForeignRequests) {
     auto       session = vk::DeviceSession::create({ .validation = true }).unwrap();
     const auto words   = slice<unsigned>::from_array(shaders::image_compute.words);
