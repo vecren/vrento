@@ -1,3 +1,12 @@
+<release version="0.1.3" date="2026-12-19">
+  <description>
+    <ul>
+      <li>Enable the compute feature to dispatch Vulkan compute shaders into a 2D image with vulkan::ComputeImage.</li>
+      <li>Read back a texture or a selected region with vulkan::TextureReader and ComputeImage::readback_async. Poll or wait for completion before copying the pixels.</li>
+      <li>Convert embedded SPIR-V bytes to shader words at compile time with decode_spirv.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.2" date="2026-12-16">
   <description>
     <ul>

@@ -172,7 +172,8 @@ auto CompiledPass::record(GraphBindings bindings, Option<PassFrameBinding> input
     const auto& desc = data_->description;
     const auto& pass = data_->pass;
     if (! bindings.matches(data_->layout) ||
-        (input && ! input->matches(data_->identity, usize(), pass.id, desc.revision(), data_->native)))
+        (input &&
+         ! input->matches(data_->identity, usize(), pass.id, desc.revision(), data_->native)))
         return Err(GraphExecutionError { GraphExecutionStage::Schema, pass.id });
     StandaloneFrameBackend backend { data_.clone(), rstd::move(input), rstd::move(scopes) };
     return record_vulkan_pass(data_->session, pass, rstd::move(bindings), backend, work);

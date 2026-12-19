@@ -45,11 +45,11 @@ struct CompileStatus {
     CompileReason                       reason { CompileReason::Initial };
 };
 class Renderer {
-    GraphSerial            next_compile_id_ {};
-    CompileStatus          status_;
-    DeviceSession          session_;
-    RendererStatistics     statistics_;
-    Arc<ExecutionCounters> execution_ { Arc<ExecutionCounters>::make() };
+    GraphSerial                      next_compile_id_ {};
+    CompileStatus                    status_;
+    DeviceSession                    session_;
+    RendererStatistics               statistics_;
+    Arc<ExecutionCounters>           execution_ { Arc<ExecutionCounters>::make() };
     pass::FactoryRegistry<PassTypes> factories_;
     struct PendingCompile {
         Option<VulkanPassSet> graph;

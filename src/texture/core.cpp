@@ -347,7 +347,9 @@ auto validate_upload(const TextureUpload& upload) -> Result<UploadLayout, Error>
         upload.mip - range.first_mip >= range.mip_count || upload.layer < range.first_layer ||
         upload.layer - range.first_layer >= range.layer_count)
         return Err(Error { ErrorKind::Invalid });
-    auto layout = transfer_layout(mip_extent(desc, upload.mip), desc.format, range.aspect,
+    auto layout = transfer_layout(mip_extent(desc, upload.mip),
+                                  desc.format,
+                                  range.aspect,
                                   { upload.x, upload.y, upload.width, upload.height },
                                   upload.row_pitch);
     if (layout.is_err()) return layout;

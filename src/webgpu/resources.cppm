@@ -144,15 +144,16 @@ public:
             auto       buffer =
                 rstd_try(Buffer::create(session, { next, usage_ | GPUBufferUsage::COPY_DST }));
             if (buffer_) rstd_try(buffer_->destroy());
-            buffer_ = Some(rstd::move(buffer));
+            buffer_   = Some(rstd::move(buffer));
             uploaded_ = {};
         }
-        const auto offset = unchanged.as_cast<u64>() * u64(sizeof(T));
+        const auto offset    = unchanged.as_cast<u64>() * u64(sizeof(T));
         const auto available = rstd::exchange(uploaded_, u64 {});
         if (offset > available || offset % 4_u64 != u64 {})
             rstd_try(buffer_->upload(session, data));
         else if (offset < size)
-            rstd_try(buffer_->upload(session, data.subslice(unchanged, data.len() - unchanged), offset));
+            rstd_try(
+                buffer_->upload(session, data.subslice(unchanged, data.len() - unchanged), offset));
         uploaded_ = size;
         auto view = buffer_->view();
         view.size = size;

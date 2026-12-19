@@ -15,7 +15,7 @@ inline auto try_vulkan_pass(ref<dyn<VulkanPass>> value) -> Option<ref<T>> {
     return pass::try_pass<PassTypes, T>(value);
 }
 template<typename T>
-using BoundVulkanPass = pass::BoundPass<PassTypes, T>;
+using BoundVulkanPass  = pass::BoundPass<PassTypes, T>;
 using PassBindingOwner = pass::BindingOwner;
 using PassFrameBinding = pass::FrameBinding<PassTypes>;
 
