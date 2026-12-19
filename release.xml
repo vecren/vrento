@@ -1,3 +1,11 @@
+<release version="0.1.4" date="2026-12-19">
+  <description>
+    <ul>
+      <li>Release Vulkan fences when submissions retire so cached textures no longer keep file descriptors open on NVIDIA drivers.</li>
+      <li>Keep completed submission tokens valid after the submitting context closes or the host reuses its fence.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.3" date="2026-12-19">
   <description>
     <ul>

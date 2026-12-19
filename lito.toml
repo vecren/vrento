@@ -1,6 +1,6 @@
 [package]
 name = "vrento"
-version = "0.1.3"
+version = "0.1.4"
 authors = ["hypengw <hypengwip@gmail.com>"]
 license = "MIT OR Apache-2.0"
 
