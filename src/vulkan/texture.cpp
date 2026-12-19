@@ -201,8 +201,10 @@ auto QueueSignal::value() const -> Result<tex::Serial, tex::Error> {
 }
 auto SubmissionFence::Poll() const -> Result<bool, tex::Error> {
     if (completed.load(Ordering::Acquire)) return Ok(true);
-    auto result = session.observe_result(session.device().handle().Dispatch().vkGetFenceStatus(
-        *session.device().handle(), handle()));
+    auto fence = handle.read().unwrap();
+    if (! *fence) return Ok(true);
+    auto result = session.observe_result(
+        session.device().handle().Dispatch().vkGetFenceStatus(*session.device().handle(), *fence));
     if (result == VK_NOT_READY) return Ok(false);
     if (result != VK_SUCCESS) return Err(texture_error(result));
     completed.store(true, Ordering::Release);
@@ -210,12 +212,18 @@ auto SubmissionFence::Poll() const -> Result<bool, tex::Error> {
 }
 auto SubmissionFence::Wait(tex::Serial timeout) const -> Result<empty, tex::Error> {
     if (completed.load(Ordering::Acquire)) return Ok(empty {});
-    auto fence  = handle();
+    auto fence = handle.read().unwrap();
+    if (! *fence) return Ok(empty {});
     auto result = session.observe_result(session.device().handle().Dispatch().vkWaitForFences(
-        *session.device().handle(), 1, &fence, VK_TRUE, timeout));
+        *session.device().handle(), 1, &*fence, VK_TRUE, timeout));
     if (result != VK_SUCCESS) return Err(texture_error(result));
     completed.store(true, Ordering::Release);
     return Ok(empty {});
+}
+void SubmissionFence::Retire() const {
+    // Drain concurrent token queries before the recording releases or returns the fence.
+    completed.store(true, Ordering::Release);
+    *handle.write().unwrap() = VK_NULL_HANDLE;
 }
 auto TextureCompletion::Poll() const -> Result<bool, tex::Error> {
     auto current = signal->value();
@@ -387,6 +395,7 @@ void cancel_texture_read(const TextureRead& read) { read.reservation->release();
 TextureRecording::TextureRecording(Arc<QueueSignal> s, tex::Serial id)
     : signal(rstd::move(s)), identity(id), uploads(signal->session.device()) {}
 TextureRecording::~TextureRecording() {
+    if (submitted) (*completion_fence)->Retire();
     if (uncertain) {
         auto result = signal->session.wait_idle();
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
@@ -1664,30 +1673,23 @@ auto TextureContext::Submit(tex::Submission work) -> Result<tex::SubmissionToken
     info.pSignalSemaphores    = signals.data();
     info.commandBufferCount   = 1;
     info.pCommandBuffers      = &recording.command;
-    auto completion_fence     = Arc<SubmissionFence>::make(session());
-    {
-        auto initialized = completion_fence.get_mut().unwrap();
-        if (recording.fence.is_some()) {
-            initialized->borrowed = recording.fence->fence;
-            initialized->owner    = Some(recording.fence->owner.clone());
-        } else {
-            VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-            auto              created = session().observe_result(
-                session().device().handle().CreateFence(fence_info, initialized->owned));
-            if (created != VK_SUCCESS) return Err(texture_error(created));
-        }
+    if (! recording.fence) {
+        VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        auto              created = session().observe_result(
+            session().device().handle().CreateFence(fence_info, recording.owned_fence));
+        if (created != VK_SUCCESS) return Err(texture_error(created));
     }
-    recording.completion_fence = Some(completion_fence.clone());
+    auto fence                 = recording.fence ? recording.fence->fence : *recording.owned_fence;
+    recording.completion_fence = Some(Arc<SubmissionFence>::make(session(), fence));
     tex::SubmissionToken token(Arc<dyn<tex::Dependency>>::make(
-        TextureCompletion { signal_.clone(), serial, completion_fence.clone() }));
+        TextureCompletion { signal_.clone(), serial, recording.completion_fence->clone() }));
     pending_.reserve(pending_.len() + usize(1));
     pending_values_.reserve(pending_values_.len() + usize(1));
     const auto& queue = signal_->queue.handle;
     {
         auto access = session().queue_access();
-        result      = session().observe_result(
-            submitter_ ? (*submitter_)->Submit(queue, info, completion_fence->handle())
-                       : queue.Submit(info, completion_fence->handle()));
+        result = session().observe_result(submitter_ ? (*submitter_)->Submit(queue, info, fence)
+                                                     : queue.Submit(info, fence));
     }
     if (result != VK_SUCCESS) {
         failed_             = true;

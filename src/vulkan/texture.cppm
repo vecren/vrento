@@ -9,6 +9,7 @@ import rstd;
 using namespace rstd::prelude;
 using namespace rstd::literals;
 using rstd::sync::Arc;
+using rstd::sync::RwLock;
 using rstd::sync::Weak;
 using rstd::sync::atomic::Atomic;
 using rstd::sync::atomic::Ordering;
@@ -124,14 +125,16 @@ struct QueueSignal {
         : session(rstd::move(s)), identity(id), queue(selected) {}
     auto value() const -> Result<tex::Serial, tex::Error>;
 };
-struct SubmissionFence {
-    DeviceSession                    session;
-    vvk::Fence                       owned;
-    VkFence                          borrowed {};
-    Option<Arc<dyn<rstd::any::Any>>> owner;
-    Atomic<bool>                     completed {};
-    explicit SubmissionFence(DeviceSession value): session(rstd::move(value)) {}
-    auto handle() const -> VkFence { return borrowed ? borrowed : *owned; }
+class SubmissionFence {
+    friend class TextureRecording;
+    DeviceSession   session;
+    RwLock<VkFence> handle;
+    Atomic<bool>    completed {};
+    void            Retire() const;
+
+public:
+    SubmissionFence(DeviceSession value, VkFence fence)
+        : session(rstd::move(value)), handle(fence) {}
     auto Poll() const -> Result<bool, tex::Error>;
     auto Wait(tex::Serial timeout) const -> Result<empty, tex::Error>;
 };
@@ -449,6 +452,7 @@ public:
     Vec<NativeSemaphoreWait>         native_waits;
     Vec<NativeSemaphoreSignal>       native_signals;
     Option<NativeFence>              fence;
+    vvk::Fence                       owned_fence;
     Option<Arc<SubmissionFence>>     completion_fence;
     struct SurfaceAccess {
         FrameSurfaceLease        lease;

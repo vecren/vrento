@@ -58,6 +58,13 @@ auto semaphore(vk::DeviceSession session, bool timeline = false)
                     info, owner.get_mut().unwrap()->semaphore) == VK_SUCCESS);
     return owner;
 }
+auto submission_fence(vk::DeviceSession session) -> rstd::sync::Arc<SynchronizationOwner> {
+    auto              owner = rstd::sync::Arc<SynchronizationOwner>::make(session);
+    VkFenceCreateInfo info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    rstd_assert(session.device().handle().CreateFence(info, owner.get_mut().unwrap()->fence) ==
+                VK_SUCCESS);
+    return owner;
+}
 auto pin(const rstd::sync::Arc<SynchronizationOwner>& owner)
     -> rstd::sync::Arc<dyn<rstd::any::Any>> {
     return rstd::sync::Arc<dyn<rstd::any::Any>>::make(owner.clone());
@@ -929,20 +936,18 @@ TEST(TextureVulkan, Resources) {
     rstd_assert(session.validation_errors() == 0);
 }
 TEST(TextureVulkan, MixedSubmission) {
-    auto              session      = vk::DeviceSession::create({ .validation = true }).unwrap();
-    auto              context      = vk::TextureContext::create(session).unwrap();
-    auto              api          = dyn<vk::NativeSubmission>::from_ref(context);
-    auto              device       = *session.device().handle();
-    auto              acquire      = semaphore(session);
-    auto              timeline     = semaphore(session, true);
-    auto              gate         = semaphore(session, true);
-    auto              release      = semaphore(session);
-    auto              release_weak = release.downgrade();
-    auto              fence        = rstd::sync::Arc<SynchronizationOwner>::make(session);
-    VkFenceCreateInfo fence_info { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    rstd_assert(session.device().handle().CreateFence(
-                    fence_info, fence.get_mut().unwrap()->fence) == VK_SUCCESS);
-    auto setup = context.Begin().unwrap();
+    auto session      = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context      = vk::TextureContext::create(session).unwrap();
+    auto api          = dyn<vk::NativeSubmission>::from_ref(context);
+    auto device       = *session.device().handle();
+    auto acquire      = semaphore(session);
+    auto timeline     = semaphore(session, true);
+    auto gate         = semaphore(session, true);
+    auto release      = semaphore(session);
+    auto release_weak = release.downgrade();
+    auto fence        = submission_fence(session);
+    auto fence_weak   = fence.downgrade();
+    auto setup        = context.Begin().unwrap();
     api->AttachSignal(
            setup, { device, *acquire->semaphore, vk::NativeSemaphoreKind::Binary, 0, pin(acquire) })
         .unwrap();
@@ -1007,25 +1012,101 @@ TEST(TextureVulkan, MixedSubmission) {
     auto receipt = work.receipt();
     auto done    = context.Submit(rstd::move(work)).unwrap();
     release.reset();
+    fence.reset();
     rstd_assert(receipt.submitted() && ! done.poll().unwrap());
     context.Poll().unwrap();
-    rstd_assert(! release_weak.expired());
+    auto timeout = context.wait(done, 0);
+    fence        = fence_weak.upgrade();
     host_signal(session, *gate->semaphore, 1);
+    ASSERT_TRUE(fence);
+    ASSERT_TRUE(timeout.is_err());
+    EXPECT_EQ(timeout.unwrap_err().kind, tex::ErrorKind::Timeout);
+    rstd_assert(! release_weak.expired());
     context.wait(done).unwrap();
     rstd_assert(done.poll().unwrap() && release_weak.expired());
     auto native_fence = *fence->fence;
     rstd_assert(session.device().handle().Dispatch().vkResetFences(device, 1, &native_fence) ==
                 VK_SUCCESS);
+    fence.reset();
+    EXPECT_TRUE(fence_weak.expired());
     rstd_assert(done.poll().unwrap());
     auto external = context.ImportDependency(*timeline->semaphore, 5, pin(timeline)).unwrap();
     rstd_assert(external.poll().unwrap());
     auto rejected         = context.Begin().unwrap();
     auto rejected_receipt = rejected.receipt();
     auto other_context    = vk::TextureContext::create(session).unwrap();
+    EXPECT_TRUE(other_context.wait(done, 0).is_ok());
     rstd_assert(other_context.Submit(rstd::move(rejected)).unwrap_err().kind ==
                 tex::ErrorKind::DeviceMismatch);
     rstd_assert(rejected_receipt.cancelled());
     rstd_assert(session.validation_errors() == 0);
+}
+TEST(TextureVulkan, ConcurrentFenceReuse) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto context = vk::TextureContext::create(session).unwrap();
+    auto fence   = submission_fence(session);
+    auto gate    = semaphore(session, true);
+    auto device  = *session.device().handle();
+    for (tex::Serial i = 1; i <= 8; ++i) {
+        auto work = context.Begin().unwrap();
+        context
+            .AttachWait(work,
+                        { device,
+                          *gate->semaphore,
+                          vk::NativeSemaphoreKind::Timeline,
+                          i,
+                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                          pin(gate) })
+            .unwrap();
+        context.AttachFence(work, { device, *fence->fence, pin(fence) }).unwrap();
+        auto done = context.Submit(rstd::move(work)).unwrap();
+        auto worker =
+            rstd::thread::spawn([session, done, gate = gate.clone(), i] {
+                auto reader  = vk::TextureContext::create(session).unwrap();
+                auto pending = ! done.poll().unwrap();
+                host_signal(session, *gate->semaphore, i);
+                return pending && reader.wait(done, 5000000000ull).is_ok() && done.poll().unwrap();
+            }).unwrap();
+        auto status = fence->fence.Wait(5000000000ull);
+        if (status == VK_SUCCESS) {
+            context.Poll().unwrap();
+            EXPECT_EQ(fence->fence.Reset(), VK_SUCCESS);
+        }
+        EXPECT_TRUE(rstd::move(worker).join().unwrap());
+        ASSERT_EQ(status, VK_SUCCESS);
+        EXPECT_TRUE(done.poll().unwrap());
+    }
+    EXPECT_EQ(session.validation_errors(), 0u);
+}
+TEST(TextureVulkan, TextureDependencyOutlivesSubmittingContext) {
+    auto session = vk::DeviceSession::create({ .validation = true }).unwrap();
+    auto reader  = vk::TextureContext::create(session).unwrap();
+    auto texture = reader.CreateTexture({ .extent = { 4, 4 } }).unwrap();
+    auto fence   = submission_fence(session);
+    auto owner   = fence.downgrade();
+    auto device  = *session.device().handle();
+    {
+        auto writer = vk::TextureContext::create(session).unwrap();
+        auto view   = writer.CreateView(texture, {}).unwrap();
+        auto work   = writer.Begin().unwrap();
+        work.commands()
+            ->UseTexture({ view, tex::Access::TransferDestination, tex::Stages::Transfer })
+            .unwrap();
+        writer.AttachFence(work, { device, *fence->fence, pin(fence) }).unwrap();
+        auto done = writer.Submit(rstd::move(work)).unwrap();
+        EXPECT_TRUE(texture.ready() == done);
+    }
+    auto native = *fence->fence;
+    ASSERT_EQ(session.device().handle().Dispatch().vkResetFences(device, 1, &native), VK_SUCCESS);
+    auto ready = texture.ready();
+    EXPECT_TRUE(ready.poll().unwrap());
+    EXPECT_TRUE(reader.wait(ready, 0).is_ok());
+    fence.reset();
+    EXPECT_TRUE(owner.expired());
+    session.observe_result(VK_ERROR_DEVICE_LOST);
+    EXPECT_EQ(ready.poll().unwrap_err().kind, tex::ErrorKind::Lost);
+    EXPECT_EQ(reader.wait(ready, 0).unwrap_err().kind, tex::ErrorKind::Lost);
+    EXPECT_EQ(session.validation_errors(), 0u);
 }
 TEST(TextureVulkan, MultisampleResolveAndDepthLayout) {
     auto             session = vk::DeviceSession::create({ .validation = true }).unwrap();
